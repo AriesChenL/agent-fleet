@@ -1,0 +1,1 @@
+# Keep directory tracked for Tauri sidecar builds (binaries are ignored by .gitignore)

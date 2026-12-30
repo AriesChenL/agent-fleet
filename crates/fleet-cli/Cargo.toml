@@ -1,0 +1,15 @@
+[package]
+name = "fleet-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "fleet"
+path = "src/main.rs"
+
+[dependencies]
+fleet-core = { path = "../fleet-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+ureq = { version = "2", default-features = false, features = ["json"] }

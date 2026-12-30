@@ -1,0 +1,311 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// Supported native CLI agent families.
+/// Agent Fleet never replaces the native runtime or subagent harness of these CLIs;
+/// it spawns them inside a real PTY and optionally injects MCP/CLI comms bridges.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    Claude,
+    Codex,
+    Gemini,
+    Agy,
+    Shell,
+    Custom,
+}
+
+impl AgentKind {
+    pub fn default_command(&self) -> &'static str {
+        match self {
+            AgentKind::Claude => "claude",
+            AgentKind::Codex => "codex",
+            AgentKind::Gemini => "gemini",
+            AgentKind::Agy => "agy",
+            AgentKind::Shell => {
+                #[cfg(target_os = "windows")]
+                {
+                    "powershell.exe"
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    "zsh"
+                }
+            }
+            AgentKind::Custom => "",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            AgentKind::Claude => "Claude Code",
+            AgentKind::Codex => "Codex",
+            AgentKind::Gemini => "Gemini CLI",
+            AgentKind::Agy => "Agy",
+            AgentKind::Shell => "Shell",
+            AgentKind::Custom => "Custom",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStatus {
+    Starting,
+    Running,
+    Idle,
+    NeedsAttention,
+    Exited,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub id: String,
+    pub name: String,
+    pub workspace: String,
+    pub role: String,
+    pub kind: AgentKind,
+    pub command: String,
+    pub args: Vec<String>,
+    pub cwd: String,
+    pub git_branch: Option<String>,
+    pub status: SessionStatus,
+    pub attention_reason: Option<String>,
+    pub last_preview: String,
+    pub unread_count: usize,
+    pub exit_code: Option<i32>,
+    pub created_at: i64,
+    pub last_activity_at: i64,
+    pub inject_comms: bool,
+    #[serde(default)]
+    pub proxy_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryMode {
+    /// Injects message directly into the target PTY using bracketed paste + Enter.
+    Pty,
+    /// Places message into target's mailbox/inbox without interrupting PTY input.
+    Inbox,
+}
+
+impl Default for DeliveryMode {
+    fn default() -> Self {
+        DeliveryMode::Pty
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentMessage {
+    pub id: String,
+    pub from_id: String,
+    pub from_name: String,
+    pub to_id: String,
+    pub to_name: String,
+    pub content: String,
+    pub mode: DeliveryMode,
+    pub delivered: bool,
+    pub read: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendMessageRequest {
+    pub from_id: Option<String>,
+    pub from_name: Option<String>,
+    /// Target session ID or case-insensitive session name (or "*" for broadcast).
+    pub target: String,
+    pub content: String,
+    #[serde(default)]
+    pub mode: DeliveryMode,
+    /// When true and mode == Pty, wait briefly until target session becomes Idle before pasting.
+    #[serde(default)]
+    pub when_idle: bool,
+    /// Max seconds to wait if when_idle is true (default 30).
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendMessageResponse {
+    pub ok: bool,
+    pub message_ids: Vec<String>,
+    pub delivered_to: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeekResponse {
+    pub session_id: String,
+    pub session_name: String,
+    pub status: SessionStatus,
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StatusReportRequest {
+    pub session_id: String,
+    pub status: SessionStatus,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpawnSessionRequest {
+    pub name: String,
+    pub workspace: String,
+    #[serde(default)]
+    pub role: String,
+    pub kind: AgentKind,
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub cwd: String,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    #[serde(default = "default_true")]
+    pub inject_comms: bool,
+    /// Optional initial prompt sent automatically after startup delay.
+    pub initial_prompt: Option<String>,
+    /// Override global proxy setting for this session (None = follow global config.proxy.enabled).
+    #[serde(default)]
+    pub use_proxy: Option<bool>,
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentPreset {
+    pub id: String,
+    pub label: String,
+    pub kind: AgentKind,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub role: String,
+    pub default_cwd: Option<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    #[serde(default = "default_true")]
+    pub inject_comms: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FleetMemberTemplate {
+    pub name: String,
+    pub role: String,
+    pub kind: AgentKind,
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub cwd: String,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    #[serde(default = "default_true")]
+    pub inject_comms: bool,
+    pub initial_prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FleetTemplate {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub workspace: String,
+    /// Preferred layout after launch: "focus" | "split2" | "grid4" | "overview"
+    #[serde(default = "default_layout")]
+    pub layout: String,
+    pub members: Vec<FleetMemberTemplate>,
+}
+
+fn default_layout() -> String {
+    "split2".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProxyConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_http_proxy")]
+    pub http_proxy: String,
+    #[serde(default = "default_http_proxy")]
+    pub https_proxy: String,
+    #[serde(default = "default_all_proxy")]
+    pub all_proxy: String,
+    #[serde(default = "default_no_proxy")]
+    pub no_proxy: String,
+    #[serde(default = "default_check_url")]
+    pub check_url: String,
+    #[serde(default)]
+    pub auto_check_on_startup: bool,
+}
+
+fn default_http_proxy() -> String {
+    "http://127.0.0.1:7001".to_string()
+}
+
+fn default_all_proxy() -> String {
+    "socks5://127.0.0.1:7002".to_string()
+}
+
+fn default_no_proxy() -> String {
+    "127.0.0.1,localhost,::1".to_string()
+}
+
+fn default_check_url() -> String {
+    "https://ipinfo.io/json".to_string()
+}
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            http_proxy: default_http_proxy(),
+            https_proxy: default_http_proxy(),
+            all_proxy: default_all_proxy(),
+            no_proxy: default_no_proxy(),
+            check_url: default_check_url(),
+            auto_check_on_startup: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProxyCheckResult {
+    pub ok: bool,
+    pub proxy_enabled: bool,
+    pub ip: Option<String>,
+    pub city: Option<String>,
+    pub region: Option<String>,
+    pub country: Option<String>,
+    pub org: Option<String>,
+    pub timezone: Option<String>,
+    pub latency_ms: u64,
+    pub raw_json: Option<String>,
+    pub error: Option<String>,
+    pub checked_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub presets: Vec<AgentPreset>,
+    pub fleets: Vec<FleetTemplate>,
+    pub default_cwd: String,
+    pub font_size: u16,
+    pub font_family: String,
+    #[serde(default)]
+    pub proxy: ProxyConfig,
+}
+
+/// Environment variable names shared between Agent Fleet desktop app and `fleet` CLI/MCP bridge.
+pub mod env_keys {
+    pub const IPC_URL: &str = "FLEET_IPC_URL";
+    pub const TOKEN: &str = "FLEET_TOKEN";
+    pub const SESSION_ID: &str = "FLEET_SESSION_ID";
+    pub const SESSION_NAME: &str = "FLEET_SESSION_NAME";
+    pub const WORKSPACE: &str = "FLEET_WORKSPACE";
+}

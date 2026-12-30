@@ -1,0 +1,399 @@
+use chrono::Utc;
+use fleet_core::{
+    AgentKind, AgentPreset, AppConfig, FleetMemberTemplate, FleetTemplate, ProxyCheckResult,
+    ProxyConfig,
+};
+use std::collections::HashMap;
+use std::fs;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+pub fn config_file_path() -> PathBuf {
+    let base = dirs::config_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("agent-fleet").join("config.json")
+}
+
+pub fn default_home_dir() -> String {
+    dirs::home_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| ".".to_string())
+}
+
+pub fn default_config() -> AppConfig {
+    let cwd = default_home_dir();
+
+    let presets = vec![
+        AgentPreset {
+            id: "claude".into(),
+            label: "Claude Code".into(),
+            kind: AgentKind::Claude,
+            command: "claude".into(),
+            args: vec![],
+            role: "主开发".into(),
+            default_cwd: None,
+            env: HashMap::new(),
+            inject_comms: true,
+        },
+        AgentPreset {
+            id: "claude-auto".into(),
+            label: "Claude (Skip Perms)".into(),
+            kind: AgentKind::Claude,
+            command: "claude".into(),
+            args: vec!["--dangerously-skip-permissions".into()],
+            role: "自主执行".into(),
+            default_cwd: None,
+            env: HashMap::new(),
+            inject_comms: true,
+        },
+        AgentPreset {
+            id: "codex".into(),
+            label: "Codex CLI".into(),
+            kind: AgentKind::Codex,
+            command: "codex".into(),
+            args: vec![],
+            role: "审查 / 实现".into(),
+            default_cwd: None,
+            env: HashMap::new(),
+            inject_comms: true,
+        },
+        AgentPreset {
+            id: "agy".into(),
+            label: "Antigravity (agy)".into(),
+            kind: AgentKind::Agy,
+            command: "agy".into(),
+            args: vec![],
+            role: "多面手 / 调研".into(),
+            default_cwd: None,
+            env: HashMap::new(),
+            inject_comms: true,
+        },
+        AgentPreset {
+            id: "gemini".into(),
+            label: "Gemini CLI".into(),
+            kind: AgentKind::Gemini,
+            command: "gemini".into(),
+            args: vec![],
+            role: "调研 / 分析".into(),
+            default_cwd: None,
+            env: HashMap::new(),
+            inject_comms: true,
+        },
+        AgentPreset {
+            id: "shell".into(),
+            label: "Native Shell".into(),
+            kind: AgentKind::Shell,
+            command: AgentKind::Shell.default_command().into(),
+            args: vec![],
+            role: "终端".into(),
+            default_cwd: None,
+            env: HashMap::new(),
+            inject_comms: true,
+        },
+    ];
+
+    let fleets = vec![
+        FleetTemplate {
+            id: "pair-dev-review".into(),
+            name: "开发 + 审查双编队".into(),
+            description: "一键拉起 Claude 负责实现 + Codex 负责 Review，双方可直接用原生能力互发消息。".into(),
+            workspace: "Default".into(),
+            layout: "split2".into(),
+            members: vec![
+                FleetMemberTemplate {
+                    name: "dev-claude".into(),
+                    role: "主力实现".into(),
+                    kind: AgentKind::Claude,
+                    command: None,
+                    args: vec![],
+                    cwd: cwd.clone(),
+                    env: HashMap::new(),
+                    inject_comms: true,
+                    initial_prompt: None,
+                },
+                FleetMemberTemplate {
+                    name: "review-codex".into(),
+                    role: "代码审查".into(),
+                    kind: AgentKind::Codex,
+                    command: None,
+                    args: vec![],
+                    cwd: cwd.clone(),
+                    env: HashMap::new(),
+                    inject_comms: true,
+                    initial_prompt: None,
+                },
+            ],
+        },
+        FleetTemplate {
+            id: "fullstack-trio".into(),
+            name: "全栈三人编队".into(),
+            description: "后端 Claude + 前端 Claude + 调研/测试 Agy，四屏或分屏随时切换协作。".into(),
+            workspace: "Fullstack".into(),
+            layout: "grid4".into(),
+            members: vec![
+                FleetMemberTemplate {
+                    name: "backend-claude".into(),
+                    role: "后端开发".into(),
+                    kind: AgentKind::Claude,
+                    command: None,
+                    args: vec![],
+                    cwd: cwd.clone(),
+                    env: HashMap::new(),
+                    inject_comms: true,
+                    initial_prompt: None,
+                },
+                FleetMemberTemplate {
+                    name: "frontend-claude".into(),
+                    role: "前端开发".into(),
+                    kind: AgentKind::Claude,
+                    command: None,
+                    args: vec![],
+                    cwd: cwd.clone(),
+                    env: HashMap::new(),
+                    inject_comms: true,
+                    initial_prompt: None,
+                },
+                FleetMemberTemplate {
+                    name: "ops-agy".into(),
+                    role: "联调与测试".into(),
+                    kind: AgentKind::Agy,
+                    command: None,
+                    args: vec![],
+                    cwd,
+                    env: HashMap::new(),
+                    inject_comms: true,
+                    initial_prompt: None,
+                },
+            ],
+        },
+    ];
+
+    AppConfig {
+        presets,
+        fleets,
+        default_cwd: default_home_dir(),
+        font_size: 13,
+        font_family: "\"SF Mono\", ui-monospace, Menlo, Consolas, monospace".into(),
+        proxy: ProxyConfig::default(),
+    }
+}
+
+/// Ensures loopback addresses are always present in NO_PROXY so local IPC & dev servers never break.
+pub fn normalized_no_proxy(no_proxy: &str) -> String {
+    let mut parts: Vec<String> = no_proxy
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    for required in ["127.0.0.1", "localhost", "::1"] {
+        if !parts.iter().any(|p| p.eq_ignore_ascii_case(required)) {
+            parts.push(required.to_string());
+        }
+    }
+    parts.join(",")
+}
+
+/// Extracts `host:port` from a proxy URL like `http://127.0.0.1:7001` or `socks5://127.0.0.1:7002`.
+fn parse_host_port(proxy_url: &str) -> Option<String> {
+    let trimmed = proxy_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority);
+    if host_port.contains(':') {
+        Some(host_port.to_string())
+    } else {
+        None
+    }
+}
+
+/// Built-in cross-platform `proxycheck`: probes local proxy reachability first, then queries
+/// public egress IP & geo info (defaults to https://ipinfo.io/json) using the configured proxy.
+pub fn check_proxy(cfg: &ProxyConfig) -> ProxyCheckResult {
+    let started = Instant::now();
+    let checked_at = Utc::now().timestamp_millis();
+
+    // Fast TCP reachability pre-check for local proxy ports when proxy is enabled
+    if cfg.enabled {
+        let probe_target = if !cfg.https_proxy.trim().is_empty() {
+            parse_host_port(&cfg.https_proxy)
+        } else if !cfg.http_proxy.trim().is_empty() {
+            parse_host_port(&cfg.http_proxy)
+        } else {
+            parse_host_port(&cfg.all_proxy)
+        };
+
+        if let Some(host_port) = probe_target {
+            if let Ok(mut addrs) = host_port.to_socket_addrs() {
+                if let Some(addr) = addrs.next() {
+                    if TcpStream::connect_timeout(&addr, Duration::from_millis(900)).is_err() {
+                        return ProxyCheckResult {
+                            ok: false,
+                            proxy_enabled: true,
+                            ip: None,
+                            city: None,
+                            region: None,
+                            country: None,
+                            org: None,
+                            timezone: None,
+                            latency_ms: started.elapsed().as_millis() as u64,
+                            raw_json: None,
+                            error: Some(format!(
+                                "代理端口 {} 无法连接，请确认代理客户端已启动。",
+                                host_port
+                            )),
+                            checked_at,
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    let check_url = if cfg.check_url.trim().is_empty() {
+        "https://ipinfo.io/json"
+    } else {
+        cfg.check_url.trim()
+    };
+
+    #[cfg(target_os = "windows")]
+    let curl_bin = "curl.exe";
+    #[cfg(not(target_os = "windows"))]
+    let curl_bin = "curl";
+
+    let mut cmd = Command::new(curl_bin);
+    cmd.args(["--fail", "--silent", "--show-error", "--max-time", "10", check_url]);
+
+    // Clear inherited proxy vars first for deterministic testing
+    for k in [
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+    ] {
+        cmd.env_remove(k);
+    }
+
+    if cfg.enabled {
+        let np = normalized_no_proxy(&cfg.no_proxy);
+        if !cfg.http_proxy.trim().is_empty() {
+            cmd.env("http_proxy", cfg.http_proxy.trim());
+            cmd.env("HTTP_PROXY", cfg.http_proxy.trim());
+        }
+        if !cfg.https_proxy.trim().is_empty() {
+            cmd.env("https_proxy", cfg.https_proxy.trim());
+            cmd.env("HTTPS_PROXY", cfg.https_proxy.trim());
+        }
+        if !cfg.all_proxy.trim().is_empty() {
+            cmd.env("all_proxy", cfg.all_proxy.trim());
+            cmd.env("ALL_PROXY", cfg.all_proxy.trim());
+        }
+        cmd.env("no_proxy", &np);
+        cmd.env("NO_PROXY", &np);
+    }
+
+    let output = match cmd.output() {
+        Ok(o) => o,
+        Err(e) => {
+            return ProxyCheckResult {
+                ok: false,
+                proxy_enabled: cfg.enabled,
+                ip: None,
+                city: None,
+                region: None,
+                country: None,
+                org: None,
+                timezone: None,
+                latency_ms: started.elapsed().as_millis() as u64,
+                raw_json: None,
+                error: Some(format!("无法执行 curl 检测出口 IP: {}", e)),
+                checked_at,
+            };
+        }
+    };
+
+    let latency_ms = started.elapsed().as_millis() as u64;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return ProxyCheckResult {
+            ok: false,
+            proxy_enabled: cfg.enabled,
+            ip: None,
+            city: None,
+            region: None,
+            country: None,
+            org: None,
+            timezone: None,
+            latency_ms,
+            raw_json: None,
+            error: Some(if stderr.is_empty() {
+                "查询出口 IP 失败，请检查代理服务或网络连接。".into()
+            } else {
+                stderr
+            }),
+            checked_at,
+        };
+    }
+
+    let body = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let parsed: Option<serde_json::Value> = serde_json::from_str(&body).ok();
+    let str_field = |k: &str| {
+        parsed
+            .as_ref()
+            .and_then(|v| v.get(k))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+    };
+
+    ProxyCheckResult {
+        ok: true,
+        proxy_enabled: cfg.enabled,
+        ip: str_field("ip"),
+        city: str_field("city"),
+        region: str_field("region"),
+        country: str_field("country"),
+        org: str_field("org"),
+        timezone: str_field("timezone"),
+        latency_ms,
+        raw_json: Some(body),
+        error: None,
+        checked_at,
+    }
+}
+
+pub fn load_config() -> AppConfig {
+    let path = config_file_path();
+    if let Ok(content) = fs::read_to_string(&path) {
+        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&content) {
+            return cfg;
+        }
+    }
+    let cfg = default_config();
+    let _ = save_config(&cfg);
+    cfg
+}
+
+pub fn save_config(cfg: &AppConfig) -> anyhow::Result<()> {
+    let path = config_file_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(cfg)?;
+    fs::write(&path, json)?;
+    Ok(())
+}

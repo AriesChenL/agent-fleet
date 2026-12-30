@@ -1,0 +1,849 @@
+use crate::launcher::{build_inplace_agent_command, detect_git_branch, prepare_command};
+use anyhow::{anyhow, Context, Result};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use chrono::Utc;
+use fleet_core::{AppConfig, SessionInfo, SessionStatus, SpawnSessionRequest};
+use parking_lot::{Mutex, RwLock};
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use serde::Serialize;
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+const MAX_REPLAY_BYTES: usize = 256 * 1024;
+const MAX_TEXT_LINES: usize = 400;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PtyDataEvent {
+    pub session_id: String,
+    pub data_b64: String,
+}
+
+pub trait EventSink: Send + Sync {
+    fn emit_pty_data(&self, event: PtyDataEvent);
+    fn emit_session_update(&self, session: SessionInfo);
+    fn emit_session_removed(&self, session_id: String);
+    fn emit_message(&self, msg: fleet_core::AgentMessage);
+}
+
+pub struct NoopEventSink;
+impl EventSink for NoopEventSink {
+    fn emit_pty_data(&self, _event: PtyDataEvent) {}
+    fn emit_session_update(&self, _session: SessionInfo) {}
+    fn emit_session_removed(&self, _session_id: String) {}
+    fn emit_message(&self, _msg: fleet_core::AgentMessage) {}
+}
+
+struct SessionRuntime {
+    info: SessionInfo,
+    master: Box<dyn MasterPty + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    child: Box<dyn Child + Send + Sync>,
+    replay_buf: VecDeque<u8>,
+    text_lines: VecDeque<String>,
+    partial_line: String,
+    pending_cr: bool,
+    last_output_at: Instant,
+    explicit_status_until: Option<Instant>,
+    temp_files: Vec<PathBuf>,
+    orig_req: SpawnSessionRequest,
+}
+
+pub struct PtyManager {
+    sessions: Arc<RwLock<HashMap<String, Arc<Mutex<SessionRuntime>>>>>,
+    order: Arc<RwLock<Vec<String>>>,
+    config: Arc<RwLock<AppConfig>>,
+    ipc_url: Arc<RwLock<String>>,
+    ipc_token: String,
+    fleet_bin: Arc<RwLock<Option<PathBuf>>>,
+    sink: Arc<dyn EventSink>,
+}
+
+impl PtyManager {
+    pub fn new(
+        ipc_token: String,
+        fleet_bin: Option<PathBuf>,
+        config: Arc<RwLock<AppConfig>>,
+        sink: Arc<dyn EventSink>,
+    ) -> Self {
+        Self {
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+            order: Arc::new(RwLock::new(Vec::new())),
+            config,
+            ipc_url: Arc::new(RwLock::new(String::new())),
+            ipc_token,
+            fleet_bin: Arc::new(RwLock::new(fleet_bin)),
+            sink,
+        }
+    }
+
+    pub fn set_ipc_url(&self, url: String) {
+        *self.ipc_url.write() = url;
+    }
+
+    pub fn ipc_url(&self) -> String {
+        self.ipc_url.read().clone()
+    }
+
+    pub fn ipc_token(&self) -> &str {
+        &self.ipc_token
+    }
+
+    pub fn fleet_bin_path(&self) -> Option<PathBuf> {
+        self.fleet_bin.read().clone()
+    }
+
+    pub fn sink(&self) -> &Arc<dyn EventSink> {
+        &self.sink
+    }
+
+    pub fn spawn_session(&self, req: SpawnSessionRequest) -> Result<SessionInfo> {
+        let session_id = Uuid::new_v4().to_string();
+        let cols = req.cols.unwrap_or(120).max(20);
+        let rows = req.rows.unwrap_or(36).max(8);
+
+        // Deduplicate session name if another live session already uses it
+        let unique_name = self.ensure_unique_name(&req.name);
+        let cwd = if req.cwd.trim().is_empty() {
+            crate::config::default_home_dir()
+        } else {
+            expand_tilde(&req.cwd)
+        };
+
+        let ipc_url = self.ipc_url();
+        let fleet_bin = self.fleet_bin_path();
+        let proxy_cfg = self.config.read().proxy.clone();
+        let prepared = prepare_command(
+            &session_id,
+            &unique_name,
+            &req.workspace,
+            &req.kind,
+            req.command.as_deref(),
+            &req.args,
+            &req.env,
+            req.inject_comms,
+            &proxy_cfg,
+            req.use_proxy,
+            &ipc_url,
+            &self.ipc_token,
+            fleet_bin.as_deref(),
+        );
+
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .context("Failed to open native PTY")?;
+
+        let mut cmd = CommandBuilder::new(&prepared.program);
+        for arg in &prepared.args {
+            cmd.arg(arg);
+        }
+        cmd.cwd(&cwd);
+        for key in &prepared.env_remove {
+            cmd.env_remove(key);
+        }
+        for (k, v) in &prepared.env {
+            cmd.env(k, v);
+        }
+
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .with_context(|| format!("Failed to spawn '{}'", prepared.program))?;
+        drop(pair.slave);
+
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .context("Failed to clone PTY reader")?;
+        let writer = pair
+            .master
+            .take_writer()
+            .context("Failed to take PTY writer")?;
+        let writer = Arc::new(Mutex::new(writer));
+
+        let now_ms = Utc::now().timestamp_millis();
+        let git_branch = detect_git_branch(&cwd);
+
+        let info = SessionInfo {
+            id: session_id.clone(),
+            name: unique_name,
+            workspace: if req.workspace.trim().is_empty() {
+                "Default".into()
+            } else {
+                req.workspace.clone()
+            },
+            role: req.role.clone(),
+            kind: req.kind.clone(),
+            command: prepared.display_command.clone(),
+            args: req.args.clone(),
+            cwd: cwd.clone(),
+            git_branch,
+            status: SessionStatus::Starting,
+            attention_reason: None,
+            last_preview: format!("Starting {}…", prepared.display_command),
+            unread_count: 0,
+            exit_code: None,
+            created_at: now_ms,
+            last_activity_at: now_ms,
+            inject_comms: req.inject_comms,
+            proxy_enabled: prepared.proxy_enabled,
+        };
+
+        let initial_prompt = req.initial_prompt.clone();
+
+        let runtime = Arc::new(Mutex::new(SessionRuntime {
+            info: info.clone(),
+            master: pair.master,
+            writer: writer.clone(),
+            child,
+            replay_buf: VecDeque::with_capacity(64 * 1024),
+            text_lines: VecDeque::with_capacity(MAX_TEXT_LINES),
+            partial_line: String::new(),
+            pending_cr: false,
+            last_output_at: Instant::now(),
+            explicit_status_until: None,
+            temp_files: prepared.temp_files,
+            orig_req: req,
+        }));
+
+        self.sessions.write().insert(session_id.clone(), runtime.clone());
+        self.order.write().push(session_id.clone());
+        self.sink.emit_session_update(info.clone());
+
+        // Spawn dedicated blocking reader thread for PTY output
+        let sink = self.sink.clone();
+        let sid_clone = session_id.clone();
+        let rt_clone = runtime.clone();
+        std::thread::Builder::new()
+            .name(format!("pty-reader-{}", &session_id[..8]))
+            .spawn(move || {
+                let mut buf = [0u8; 8192];
+                let mut last_emit = Instant::now() - Duration::from_secs(1);
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let slice = &buf[..n];
+                            let b64 = BASE64.encode(slice);
+                            sink.emit_pty_data(PtyDataEvent {
+                                session_id: sid_clone.clone(),
+                                data_b64: b64,
+                            });
+
+                            let should_emit = {
+                                let mut rt_guard = rt_clone.lock();
+                                let rt = &mut *rt_guard;
+                                // Maintain circular replay buffer
+                                for &b in slice {
+                                    if rt.replay_buf.len() >= MAX_REPLAY_BYTES {
+                                        rt.replay_buf.pop_front();
+                                    }
+                                    rt.replay_buf.push_back(b);
+                                }
+                                // Maintain plain-text line buffer for peek & preview
+                                let chunk = String::from_utf8_lossy(slice);
+                                append_stripped_lines(
+                                    &mut rt.text_lines,
+                                    &mut rt.partial_line,
+                                    &mut rt.pending_cr,
+                                    &chunk,
+                                );
+                                if let Some(preview) = latest_meaningful_line(&rt.text_lines, &rt.partial_line) {
+                                    rt.info.last_preview = preview;
+                                }
+                                rt.last_output_at = Instant::now();
+                                rt.info.last_activity_at = Utc::now().timestamp_millis();
+
+                                let prev_status = rt.info.status.clone();
+                                if rt.explicit_status_until.map(|u| Instant::now() >= u).unwrap_or(true) {
+                                    rt.info.status = SessionStatus::Running;
+                                    rt.info.attention_reason = None;
+                                }
+                                let changed = prev_status != rt.info.status;
+                                if changed || last_emit.elapsed() >= Duration::from_millis(300) {
+                                    last_emit = Instant::now();
+                                    Some(rt.info.clone())
+                                } else {
+                                    None
+                                }
+                            };
+
+                            if let Some(updated) = should_emit {
+                                sink.emit_session_update(updated);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+
+                // Process exited
+                let updated = {
+                    let mut rt = rt_clone.lock();
+                    let exit_code = rt
+                        .child
+                        .wait()
+                        .ok()
+                        .map(|s| s.exit_code() as i32);
+                    rt.info.status = SessionStatus::Exited;
+                    rt.info.exit_code = exit_code;
+                    rt.info.attention_reason = None;
+                    rt.info.last_preview = match exit_code {
+                        Some(0) => "Process exited (0)".into(),
+                        Some(c) => format!("Process exited with code {}", c),
+                        None => "Process exited".into(),
+                    };
+                    rt.info.clone()
+                };
+                sink.emit_session_update(updated);
+            })
+            .context("Failed to spawn PTY reader thread")?;
+
+        // Optional initial prompt delivered shortly after launch
+        if let Some(prompt) = initial_prompt.filter(|p| !p.trim().is_empty()) {
+            let writer_clone = writer.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1600));
+                let _ = write_bracketed_paste(&writer_clone, &prompt);
+            });
+        }
+
+        Ok(info)
+    }
+
+    fn ensure_unique_name(&self, desired: &str) -> String {
+        let base = if desired.trim().is_empty() {
+            "agent".to_string()
+        } else {
+            desired.trim().to_string()
+        };
+        let existing: Vec<String> = self
+            .sessions
+            .read()
+            .values()
+            .map(|rt| rt.lock().info.name.to_lowercase())
+            .collect();
+        if !existing.contains(&base.to_lowercase()) {
+            return base;
+        }
+        for idx in 2..=999 {
+            let candidate = format!("{}-{}", base, idx);
+            if !existing.contains(&candidate.to_lowercase()) {
+                return candidate;
+            }
+        }
+        format!("{}-{}", base, &Uuid::new_v4().to_string()[..4])
+    }
+
+    pub fn list_sessions(&self) -> Vec<SessionInfo> {
+        let order = self.order.read();
+        let map = self.sessions.read();
+        order
+            .iter()
+            .filter_map(|id| map.get(id).map(|rt| rt.lock().info.clone()))
+            .collect()
+    }
+
+    pub fn get_session(&self, id: &str) -> Option<SessionInfo> {
+        self.sessions.read().get(id).map(|rt| rt.lock().info.clone())
+    }
+
+    /// Resolves a session by exact ID or case-insensitive name.
+    pub fn resolve_session_id(&self, target: &str) -> Option<String> {
+        let map = self.sessions.read();
+        if map.contains_key(target) {
+            return Some(target.to_string());
+        }
+        let needle = target.trim().to_lowercase();
+        for (id, rt) in map.iter() {
+            if rt.lock().info.name.to_lowercase() == needle {
+                return Some(id.clone());
+            }
+        }
+        None
+    }
+
+    pub fn write_pty(&self, session_id: &str, data: &[u8]) -> Result<()> {
+        let writer = {
+            let map = self.sessions.read();
+            let rt = map
+                .get(session_id)
+                .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
+            let guard = rt.lock();
+            guard.writer.clone()
+        };
+        let mut w = writer.lock();
+        w.write_all(data)?;
+        w.flush()?;
+        Ok(())
+    }
+
+    /// Injects a clean message into a session's PTY using Bracketed Paste + Enter.
+    pub fn inject_pty_message(&self, session_id: &str, text: &str) -> Result<()> {
+        let writer = {
+            let map = self.sessions.read();
+            let rt = map
+                .get(session_id)
+                .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
+            let guard = rt.lock();
+            if guard.info.status == SessionStatus::Exited {
+                return Err(anyhow!("Session '{}' has already exited", guard.info.name));
+            }
+            guard.writer.clone()
+        };
+        write_bracketed_paste(&writer, text)
+    }
+
+    pub fn resize_pty(&self, session_id: &str, cols: u16, rows: u16) -> Result<()> {
+        let map = self.sessions.read();
+        let rt = map
+            .get(session_id)
+            .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
+        let guard = rt.lock();
+        guard.master.resize(PtySize {
+            rows: rows.max(4),
+            cols: cols.max(10),
+            pixel_width: 0,
+            pixel_height: 0,
+        })?;
+        Ok(())
+    }
+
+    pub fn get_replay_b64(&self, session_id: &str) -> Result<String> {
+        let map = self.sessions.read();
+        let rt = map
+            .get(session_id)
+            .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
+        let guard = rt.lock();
+        let bytes: Vec<u8> = guard.replay_buf.iter().copied().collect();
+        Ok(BASE64.encode(&bytes))
+    }
+
+    pub fn peek_lines(&self, target: &str, count: usize) -> Result<(SessionInfo, Vec<String>)> {
+        let sid = self
+            .resolve_session_id(target)
+            .ok_or_else(|| anyhow!("Session '{}' not found", target))?;
+        let map = self.sessions.read();
+        let rt = map
+            .get(&sid)
+            .ok_or_else(|| anyhow!("Session '{}' not found", target))?;
+        let guard = rt.lock();
+        let mut lines: Vec<String> = guard.text_lines.iter().cloned().collect();
+        if !guard.partial_line.trim().is_empty() {
+            lines.push(guard.partial_line.clone());
+        }
+        let take_n = count.clamp(1, 300);
+        let start = lines.len().saturating_sub(take_n);
+        Ok((guard.info.clone(), lines[start..].to_vec()))
+    }
+
+    pub fn rename_session(
+        &self,
+        session_id: &str,
+        name: Option<String>,
+        role: Option<String>,
+        workspace: Option<String>,
+    ) -> Result<SessionInfo> {
+        let updated = {
+            let map = self.sessions.read();
+            let rt = map
+                .get(session_id)
+                .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
+            let mut guard = rt.lock();
+            if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
+                guard.info.name = n.trim().to_string();
+                guard.orig_req.name = guard.info.name.clone();
+            }
+            if let Some(r) = role {
+                guard.info.role = r.trim().to_string();
+                guard.orig_req.role = guard.info.role.clone();
+            }
+            if let Some(w) = workspace.filter(|s| !s.trim().is_empty()) {
+                guard.info.workspace = w.trim().to_string();
+                guard.orig_req.workspace = guard.info.workspace.clone();
+            }
+            guard.info.clone()
+        };
+        self.sink.emit_session_update(updated.clone());
+        Ok(updated)
+    }
+
+    /// Launches a native Agent CLI directly inside an existing live terminal session
+    /// (e.g. turning an interactive Shell into Claude Code / Codex / Agy in-place,
+    /// preserving current `cd` directory, proxy env, and `FLEET_*` identity).
+    pub fn promote_to_agent(
+        &self,
+        session_id: &str,
+        kind: fleet_core::AgentKind,
+        command: Option<String>,
+        args: Vec<String>,
+        role: Option<String>,
+        inject_comms: bool,
+    ) -> Result<SessionInfo> {
+        let ipc_url = self.ipc_url();
+        let fleet_bin = self.fleet_bin_path();
+
+        let (writer, cmd_line, updated) = {
+            let map = self.sessions.read();
+            let rt = map
+                .get(session_id)
+                .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
+            let mut guard = rt.lock();
+            if guard.info.status == SessionStatus::Exited {
+                return Err(anyhow!(
+                    "Session '{}' has exited; relaunch it first",
+                    guard.info.name
+                ));
+            }
+
+            let (cmd_line, display_cmd, temp_files) = build_inplace_agent_command(
+                &guard.info.id,
+                &guard.info.name,
+                &guard.info.workspace,
+                &kind,
+                command.as_deref(),
+                &args,
+                inject_comms,
+                &ipc_url,
+                &self.ipc_token,
+                fleet_bin.as_deref(),
+            );
+
+            guard.temp_files.extend(temp_files);
+            guard.info.kind = kind.clone();
+            guard.info.command = display_cmd.clone();
+            guard.info.args = args.clone();
+            guard.info.inject_comms = inject_comms;
+            if let Some(r) = role.filter(|s| !s.trim().is_empty()) {
+                if guard.info.role.is_empty() || guard.info.role == "终端" {
+                    guard.info.role = r.clone();
+                    guard.orig_req.role = r;
+                }
+            }
+            guard.orig_req.kind = kind;
+            guard.orig_req.command = Some(display_cmd);
+            guard.orig_req.args = args;
+            guard.orig_req.inject_comms = inject_comms;
+
+            (guard.writer.clone(), cmd_line, guard.info.clone())
+        };
+
+        {
+            let mut w = writer.lock();
+            w.write_all(cmd_line.as_bytes())?;
+            w.write_all(b"\r")?;
+            w.flush()?;
+        }
+
+        self.sink.emit_session_update(updated.clone());
+        Ok(updated)
+    }
+
+    pub fn increment_unread(&self, session_id: &str) {
+        let updated = {
+            let map = self.sessions.read();
+            map.get(session_id).map(|rt| {
+                let mut guard = rt.lock();
+                guard.info.unread_count += 1;
+                guard.info.clone()
+            })
+        };
+        if let Some(info) = updated {
+            self.sink.emit_session_update(info);
+        }
+    }
+
+    pub fn clear_unread(&self, session_id: &str) -> Option<SessionInfo> {
+        let updated = {
+            let map = self.sessions.read();
+            map.get(session_id).map(|rt| {
+                let mut guard = rt.lock();
+                guard.info.unread_count = 0;
+                guard.info.clone()
+            })
+        };
+        if let Some(ref info) = updated {
+            self.sink.emit_session_update(info.clone());
+        }
+        updated
+    }
+
+    pub fn report_explicit_status(
+        &self,
+        session_id: &str,
+        status: SessionStatus,
+        reason: Option<String>,
+    ) -> Result<SessionInfo> {
+        let updated = {
+            let map = self.sessions.read();
+            let rt = map
+                .get(session_id)
+                .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
+            let mut guard = rt.lock();
+            guard.info.status = status;
+            guard.info.attention_reason = reason;
+            guard.explicit_status_until = Some(Instant::now() + Duration::from_secs(12));
+            guard.info.clone()
+        };
+        self.sink.emit_session_update(updated.clone());
+        Ok(updated)
+    }
+
+    pub fn close_session(&self, session_id: &str) -> Result<()> {
+        let removed = self.sessions.write().remove(session_id);
+        self.order.write().retain(|id| id != session_id);
+        if let Some(rt) = removed {
+            let mut guard = rt.lock();
+            let _ = guard.child.kill();
+            for path in &guard.temp_files {
+                let _ = fs::remove_file(path);
+            }
+        }
+        self.sink.emit_session_removed(session_id.to_string());
+        Ok(())
+    }
+
+    pub fn relaunch_session(&self, session_id: &str) -> Result<SessionInfo> {
+        let orig_req = {
+            let map = self.sessions.read();
+            let rt = map
+                .get(session_id)
+                .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
+            let req = rt.lock().orig_req.clone();
+            req
+        };
+        self.close_session(session_id)?;
+        self.spawn_session(orig_req)
+    }
+
+    pub fn shutdown_all(&self) {
+        let ids: Vec<String> = self.order.read().clone();
+        for id in ids {
+            let _ = self.close_session(&id);
+        }
+    }
+
+    /// Periodic watchdog to transition Running -> Idle or NeedsAttention based on output silence
+    /// and tail prompt heuristics.
+    pub fn tick_status_watchdog(&self) {
+        let map = self.sessions.read();
+        let mut updates = Vec::new();
+        for rt in map.values() {
+            let mut guard = rt.lock();
+            if guard.info.status == SessionStatus::Exited {
+                continue;
+            }
+            if guard
+                .explicit_status_until
+                .map(|u| Instant::now() < u)
+                .unwrap_or(false)
+            {
+                continue;
+            }
+
+            let elapsed = guard.last_output_at.elapsed();
+            if elapsed >= Duration::from_millis(1800) {
+                let reason = detect_attention_prompt(&guard.text_lines, &guard.partial_line);
+                let new_status = if reason.is_some() {
+                    SessionStatus::NeedsAttention
+                } else {
+                    SessionStatus::Idle
+                };
+                if guard.info.status != new_status || guard.info.attention_reason != reason {
+                    guard.info.status = new_status;
+                    guard.info.attention_reason = reason;
+                    // Also refresh git branch lazily when session settles
+                    guard.info.git_branch = detect_git_branch(&guard.info.cwd);
+                    updates.push(guard.info.clone());
+                }
+            }
+        }
+        drop(map);
+        for info in updates {
+            self.sink.emit_session_update(info);
+        }
+    }
+}
+
+fn write_bracketed_paste(writer: &Arc<Mutex<Box<dyn Write + Send>>>, text: &str) -> Result<()> {
+    let mut w = writer.lock();
+    w.write_all(b"\x1b[200~")?;
+    w.write_all(text.as_bytes())?;
+    w.write_all(b"\x1b[201~")?;
+    w.flush()?;
+    drop(w);
+
+    std::thread::sleep(Duration::from_millis(65));
+
+    let mut w = writer.lock();
+    w.write_all(b"\r")?;
+    w.flush()?;
+    Ok(())
+}
+
+fn expand_tilde(path: &str) -> String {
+    if path == "~" {
+        return crate::config::default_home_dir();
+    }
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest).to_string_lossy().to_string();
+        }
+    }
+    path.to_string()
+}
+
+/// Strips ANSI CSI/OSC escape sequences so peek output and status detection stay clean.
+pub fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek() {
+                Some('[') => {
+                    chars.next();
+                    // CSI sequence ends at 0x40..=0x7E
+                    while let Some(&nc) = chars.peek() {
+                        chars.next();
+                        if ('@'..='~').contains(&nc) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    // OSC sequence ends at BEL or ST (ESC \)
+                    while let Some(nc) = chars.next() {
+                        if nc == '\x07' {
+                            break;
+                        }
+                        if nc == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some('(') | Some(')') => {
+                    chars.next();
+                    chars.next();
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+        } else if c == '\r' || c == '\n' || c == '\t' || !c.is_control() {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn append_stripped_lines(
+    lines: &mut VecDeque<String>,
+    partial: &mut String,
+    pending_cr: &mut bool,
+    raw_chunk: &str,
+) {
+    let clean = strip_ansi(raw_chunk);
+    for ch in clean.chars() {
+        match ch {
+            '\n' => {
+                *pending_cr = false;
+                let finished = std::mem::take(partial);
+                let trimmed = finished.trim_end().to_string();
+                if !trimmed.is_empty() {
+                    if lines.len() >= MAX_TEXT_LINES {
+                        lines.pop_front();
+                    }
+                    lines.push_back(trimmed);
+                }
+            }
+            '\r' => {
+                // Defer clearing until a non-newline character arrives so normal `\r\n`
+                // line endings commit the completed line instead of erasing it.
+                *pending_cr = true;
+            }
+            _ => {
+                if *pending_cr {
+                    partial.clear();
+                    *pending_cr = false;
+                }
+                if partial.len() < 4096 {
+                    partial.push(ch);
+                }
+            }
+        }
+    }
+}
+
+fn latest_meaningful_line(lines: &VecDeque<String>, partial: &str) -> Option<String> {
+    let is_noise = |s: &str| {
+        let t = s.trim();
+        if t.len() < 2 {
+            return true;
+        }
+        t.chars()
+            .all(|c| "─━═│┃╭╮╰╯┌┐└┘├┤┬┴┼·•⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏ ".contains(c))
+    };
+
+    if !is_noise(partial) {
+        return Some(truncate_preview(partial.trim(), 90));
+    }
+    for line in lines.iter().rev().take(15) {
+        if !is_noise(line) {
+            return Some(truncate_preview(line.trim(), 90));
+        }
+    }
+    None
+}
+
+fn truncate_preview(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// Detects interactive permission/approval prompts from Claude Code, Codex, Gemini, Agy, or shells.
+pub fn detect_attention_prompt(lines: &VecDeque<String>, partial: &str) -> Option<String> {
+    let mut tail: Vec<&str> = lines.iter().rev().take(8).map(|s| s.as_str()).collect();
+    if !partial.trim().is_empty() {
+        tail.insert(0, partial);
+    }
+    let joined = tail.join("\n").to_lowercase();
+
+    let patterns: &[(&str, &str)] = &[
+        ("do you want to proceed", "等待操作确认"),
+        ("do you want to allow", "等待权限审批"),
+        ("yes, allow", "等待权限审批"),
+        ("allow once", "等待权限审批"),
+        ("approve this", "等待审批"),
+        ("waiting for approval", "等待审批"),
+        ("permission required", "需要权限确认"),
+        ("esc to cancel", "等待输入确认"),
+        ("(y/n)", "等待 Y/N 确认"),
+        ("[y/n]", "等待 Y/N 确认"),
+        ("press enter to continue", "按 Enter 继续"),
+    ];
+
+    for (pat, label) in patterns {
+        if joined.contains(pat) {
+            return Some((*label).to_string());
+        }
+    }
+    None
+}

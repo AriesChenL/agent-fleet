@@ -1,0 +1,236 @@
+use crate::broker::MessageBroker;
+use crate::config;
+use crate::launcher::detect_available_clis;
+use crate::pty_manager::PtyManager;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use fleet_core::{
+    AgentKind, AgentMessage, AppConfig, PeekResponse, ProxyCheckResult, ProxyConfig,
+    SendMessageRequest, SendMessageResponse, SessionInfo, SpawnSessionRequest,
+};
+use parking_lot::RwLock;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tauri::State;
+
+pub struct AppState {
+    pub pty: Arc<PtyManager>,
+    pub broker: Arc<MessageBroker>,
+    pub config: Arc<RwLock<AppConfig>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BootstrapState {
+    pub sessions: Vec<SessionInfo>,
+    pub messages: Vec<AgentMessage>,
+    pub config: AppConfig,
+    pub ipc_url: String,
+    pub fleet_cli_path: Option<String>,
+    pub available_clis: HashMap<String, bool>,
+    pub platform: String,
+}
+
+#[tauri::command]
+pub fn get_bootstrap_state(state: State<'_, AppState>) -> BootstrapState {
+    let fleet_bin = state.pty.fleet_bin_path();
+    BootstrapState {
+        sessions: state.pty.list_sessions(),
+        messages: state.broker.list_messages(),
+        config: state.config.read().clone(),
+        ipc_url: state.pty.ipc_url(),
+        fleet_cli_path: fleet_bin.as_deref().map(|p| p.to_string_lossy().to_string()),
+        available_clis: detect_available_clis(fleet_bin.as_deref()),
+        platform: std::env::consts::OS.to_string(),
+    }
+}
+
+#[tauri::command]
+pub fn spawn_session(
+    state: State<'_, AppState>,
+    req: SpawnSessionRequest,
+) -> Result<SessionInfo, String> {
+    state.pty.spawn_session(req).map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub fn launch_fleet(
+    state: State<'_, AppState>,
+    fleet_id: String,
+    cwd_override: Option<String>,
+    use_proxy: Option<bool>,
+) -> Result<Vec<SessionInfo>, String> {
+    let fleet = {
+        let cfg = state.config.read();
+        cfg.fleets
+            .iter()
+            .find(|f| f.id == fleet_id)
+            .cloned()
+            .ok_or_else(|| format!("Fleet template '{}' not found", fleet_id))?
+    };
+
+    let mut launched = Vec::new();
+    for m in fleet.members {
+        let cwd = cwd_override
+            .clone()
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or(m.cwd);
+        let req = SpawnSessionRequest {
+            name: m.name,
+            workspace: fleet.workspace.clone(),
+            role: m.role,
+            kind: m.kind,
+            command: m.command,
+            args: m.args,
+            cwd,
+            env: m.env,
+            inject_comms: m.inject_comms,
+            initial_prompt: m.initial_prompt,
+            use_proxy: Some(use_proxy.unwrap_or(false)),
+            cols: None,
+            rows: None,
+        };
+        let info = state.pty.spawn_session(req).map_err(|e| format!("{:#}", e))?;
+        launched.push(info);
+    }
+
+    Ok(launched)
+}
+
+#[tauri::command]
+pub fn write_pty(
+    state: State<'_, AppState>,
+    session_id: String,
+    data_b64: String,
+) -> Result<(), String> {
+    let bytes = BASE64.decode(data_b64).map_err(|e| e.to_string())?;
+    state
+        .pty
+        .write_pty(&session_id, &bytes)
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub fn resize_pty(
+    state: State<'_, AppState>,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    state
+        .pty
+        .resize_pty(&session_id, cols, rows)
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub fn get_session_replay(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<String, String> {
+    state
+        .pty
+        .get_replay_b64(&session_id)
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub fn close_session(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    state
+        .pty
+        .close_session(&session_id)
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub fn relaunch_session(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<SessionInfo, String> {
+    state
+        .pty
+        .relaunch_session(&session_id)
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub fn rename_session(
+    state: State<'_, AppState>,
+    session_id: String,
+    name: Option<String>,
+    role: Option<String>,
+    workspace: Option<String>,
+) -> Result<SessionInfo, String> {
+    state
+        .pty
+        .rename_session(&session_id, name, role, workspace)
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub fn promote_session_to_agent(
+    state: State<'_, AppState>,
+    session_id: String,
+    kind: AgentKind,
+    command: Option<String>,
+    args: Vec<String>,
+    role: Option<String>,
+    inject_comms: bool,
+) -> Result<SessionInfo, String> {
+    state
+        .pty
+        .promote_to_agent(&session_id, kind, command, args, role, inject_comms)
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub fn mark_session_read(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Option<SessionInfo> {
+    state.pty.clear_unread(&session_id)
+}
+
+#[tauri::command]
+pub async fn send_agent_message(
+    state: State<'_, AppState>,
+    req: SendMessageRequest,
+) -> Result<SendMessageResponse, String> {
+    Ok(state.broker.send_message(req).await)
+}
+
+#[tauri::command]
+pub fn peek_session(
+    state: State<'_, AppState>,
+    target: String,
+    lines: Option<usize>,
+) -> Result<PeekResponse, String> {
+    let (info, out) = state
+        .pty
+        .peek_lines(&target, lines.unwrap_or(40))
+        .map_err(|e| format!("{:#}", e))?;
+    Ok(PeekResponse {
+        session_id: info.id,
+        session_name: info.name,
+        status: info.status,
+        lines: out,
+    })
+}
+
+#[tauri::command]
+pub fn save_config(state: State<'_, AppState>, new_config: AppConfig) -> Result<AppConfig, String> {
+    config::save_config(&new_config).map_err(|e| format!("{:#}", e))?;
+    *state.config.write() = new_config.clone();
+    Ok(new_config)
+}
+
+#[tauri::command]
+pub async fn check_proxy(
+    state: State<'_, AppState>,
+    proxy_override: Option<ProxyConfig>,
+) -> Result<ProxyCheckResult, String> {
+    let cfg = proxy_override.unwrap_or_else(|| state.config.read().proxy.clone());
+    tokio::task::spawn_blocking(move || config::check_proxy(&cfg))
+        .await
+        .map_err(|e| format!("Proxy check task failed: {}", e))
+}
