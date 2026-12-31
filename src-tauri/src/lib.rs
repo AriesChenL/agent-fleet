@@ -497,7 +497,10 @@ mod tests {
     #[tokio::test]
     async fn cli_session_drops_into_interactive_shell_after_ctrl_c() {
         let sink: Arc<dyn EventSink> = Arc::new(NoopEventSink);
-        let cfg = Arc::new(RwLock::new(config::default_config()));
+        let mut test_cfg = config::default_config();
+        test_cfg.proxy.http_proxy = "http://127.0.0.1:7890".into();
+        test_cfg.proxy.https_proxy = "http://127.0.0.1:7890".into();
+        let cfg = Arc::new(RwLock::new(test_cfg));
         let pty = Arc::new(PtyManager::new("test-token".into(), None, cfg, sink));
 
         let cwd = std::env::temp_dir().to_string_lossy().to_string();
@@ -550,12 +553,12 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
             let (_, lines) = pty.peek_lines(&session.id, 30).expect("peek lines");
             joined = lines.join("\n");
-            if joined.contains("SHELL_READY:http://127.0.0.1:7001") {
+            if joined.contains("SHELL_READY:http://127.0.0.1:7890") {
                 break;
             }
         }
         assert!(
-            joined.contains("SHELL_READY:http://127.0.0.1:7001"),
+            joined.contains("SHELL_READY:http://127.0.0.1:7890"),
             "Expected interactive shell output with proxy env, got:\n{}",
             joined
         );
@@ -566,7 +569,10 @@ mod tests {
     #[tokio::test]
     async fn shell_session_can_promote_to_agent_in_place() {
         let sink: Arc<dyn EventSink> = Arc::new(NoopEventSink);
-        let cfg = Arc::new(RwLock::new(config::default_config()));
+        let mut test_cfg = config::default_config();
+        test_cfg.proxy.http_proxy = "http://127.0.0.1:7890".into();
+        test_cfg.proxy.https_proxy = "http://127.0.0.1:7890".into();
+        let cfg = Arc::new(RwLock::new(test_cfg));
         let pty = Arc::new(PtyManager::new("test-token".into(), None, cfg, sink));
 
         let cwd = std::env::temp_dir().to_string_lossy().to_string();

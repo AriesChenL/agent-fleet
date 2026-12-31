@@ -193,7 +193,7 @@ impl PtyManager {
         #[cfg(not(unix))]
         let pgid: Option<i32> = None;
 
-        let mut reader = pair
+        let reader = pair
             .master
             .try_clone_reader()
             .context("Failed to clone PTY reader")?;

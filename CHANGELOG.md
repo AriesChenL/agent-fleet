@@ -5,6 +5,16 @@ All notable changes to **Agent Fleet** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-31
+
+### Added
+- **Workspace & Terminal Scrollback Snapshot Restore**: Automatically saves open sessions, workspace groups, split layout, last 128 KiB colored ANSI terminal output per pane, and recent inter-agent messages to `~/.agent-fleet/workspace-state.json` every 25s and on quit; reopens instantly (<200ms) without spawning heavy processes simultaneously.
+- **In-Place Seamless Session Resume**: Resume any restored/exited pane directly on its original `session_id` (preserving scrollback, sidebar position, group, `cwd`, and proxy config), with one-click **「续接上次对话 (`--continue`)」** for Claude Code and **「全部恢复」** in the sidebar.
+- **macOS Native Close-to-Hide & Dock Reopen**: Clicking the red close button hides the window while keeping all live CLI agents running uninterrupted; clicking the Dock icon brings the window back instantly; `⌘Q` saves snapshots and exits cleanly.
+
+### Fixed
+- Fixed `cli_session_drops_into_interactive_shell_after_ctrl_c` test in clean CI environments without pre-set proxy defaults.
+
 ## [0.2.2] - 2026-12-31
 
 ### Added
