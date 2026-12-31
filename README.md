@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="public/app-icon.png" width="96" height="96" alt="Agent Fleet Icon" />
+</p>
+
 # Agent Fleet
 
 [![Build & Release](https://github.com/AriesChenL/agent-fleet/actions/workflows/release.yml/badge.svg)](https://github.com/AriesChenL/agent-fleet/actions/workflows/release.yml)

@@ -124,7 +124,14 @@ export const TopBar: React.FC<TopBarProps> = ({
           <PanelLeft className="w-3.5 h-3.5" />
         </button>
 
-        <div data-tauri-drag-region className="flex items-baseline gap-2 min-w-0">
+        <div data-tauri-drag-region className="flex items-center gap-2 min-w-0">
+          <img
+            src="/app-icon.png"
+            alt="Agent Fleet"
+            draggable={false}
+            data-tauri-drag-region
+            className="w-6 h-6 shrink-0 select-none"
+          />
           <span
             data-tauri-drag-region
             className="text-[13.5px] font-semibold tracking-[-0.015em] shrink-0"
