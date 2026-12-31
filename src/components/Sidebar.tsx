@@ -131,6 +131,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [editGroupName, setEditGroupName] = useState('');
   const [groupMenuTarget, setGroupMenuTarget] = useState<string | null>(null);
   const groupMenuRef = useRef<HTMLDivElement | null>(null);
+  const editRowRef = useRef<HTMLDivElement | null>(null);
+  const editGroupRef = useRef<HTMLDivElement | null>(null);
+  const newGroupRef = useRef<HTMLDivElement | null>(null);
+  const newGroupBtnRef = useRef<HTMLButtonElement | null>(null);
 
   // Drag & Drop session -> group
   const [draggingSessionId, setDraggingSessionId] = useState<string | null>(null);
@@ -273,6 +277,57 @@ export const Sidebar: React.FC<SidebarProps> = ({
     onRefocusTerminal();
   };
 
+  // Click anywhere outside inline session rename -> auto-save & exit edit mode
+  useEffect(() => {
+    if (!editingId) return;
+    const onOutside = (e: MouseEvent) => {
+      if (editRowRef.current && !editRowRef.current.contains(e.target as Node)) {
+        onRenameSession(editingId, {
+          name: editName,
+          role: editRole,
+          workspace: editWorkspace,
+        });
+        setEditingId(null);
+      }
+    };
+    window.addEventListener('mousedown', onOutside, true);
+    return () => window.removeEventListener('mousedown', onOutside, true);
+  }, [editingId, editName, editRole, editWorkspace, onRenameSession]);
+
+  // Click anywhere outside inline group rename -> auto-save & exit edit mode
+  useEffect(() => {
+    if (!editingGroup) return;
+    const onOutside = (e: MouseEvent) => {
+      if (editGroupRef.current && !editGroupRef.current.contains(e.target as Node)) {
+        if (editGroupName.trim() && editGroupName.trim() !== editingGroup) {
+          onRenameGroup(editingGroup, editGroupName.trim());
+        }
+        setEditingGroup(null);
+        setEditGroupName('');
+      }
+    };
+    window.addEventListener('mousedown', onOutside, true);
+    return () => window.removeEventListener('mousedown', onOutside, true);
+  }, [editingGroup, editGroupName, onRenameGroup]);
+
+  // Click anywhere outside new group box -> collapse cleanly
+  useEffect(() => {
+    if (!creatingGroup) return;
+    const onOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        newGroupRef.current &&
+        !newGroupRef.current.contains(target) &&
+        !(newGroupBtnRef.current && newGroupBtnRef.current.contains(target))
+      ) {
+        setCreatingGroup(false);
+        setNewGroupName('');
+      }
+    };
+    window.addEventListener('mousedown', onOutside, true);
+    return () => window.removeEventListener('mousedown', onOutside, true);
+  }, [creatingGroup]);
+
   const handleCloseClick = (s: SessionInfo, e: React.MouseEvent) => {
     e.stopPropagation();
     if (s.status === 'exited' || e.shiftKey || confirmCloseId === s.id) {
@@ -309,6 +364,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       return (
         <div
           key={s.id}
+          ref={editRowRef}
           className="p-2.5 rounded-xl space-y-2"
           style={{
             background: 'var(--hig-surface-elevated)',
@@ -629,6 +685,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
 
           <button
+            ref={newGroupBtnRef}
             onClick={() => setCreatingGroup((v) => !v)}
             title="新建分组（可拖拽或直接放入 Agent / Shell）"
             className="hig-icon-btn w-7 h-7 rounded-lg flex items-center justify-center shrink-0 cursor-pointer"
@@ -660,6 +717,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Smooth Disclosure: Inline New Group Creator */}
         <div className="hig-disclosure" data-open={creatingGroup ? 'true' : 'false'}>
           <div
+            ref={newGroupRef}
             className="p-2.5 flex items-center gap-1.5"
             style={{
               borderBottom: '1px solid var(--hig-hairline)',
@@ -768,7 +826,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 {/* Group Header */}
                 {isRenamingThis ? (
-                  <div className="px-1 py-0.5 flex items-center gap-1">
+                  <div ref={editGroupRef} className="px-1 py-0.5 flex items-center gap-1">
                     <input
                       autoFocus
                       onFocus={(e) => e.currentTarget.select()}
