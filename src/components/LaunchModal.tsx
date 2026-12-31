@@ -129,6 +129,17 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
   const [newPresetLabel, setNewPresetLabel] = useState('');
   const [newPresetCmd, setNewPresetCmd] = useState('claude');
   const [newPresetArgs, setNewPresetArgs] = useState('');
+  const [newPresetProxy, setNewPresetProxy] = useState(false);
+
+  // Inline preset editor state
+  const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
+  const [editPresetKind, setEditPresetKind] = useState<AgentKind>('claude');
+  const [editPresetLabel, setEditPresetLabel] = useState('');
+  const [editPresetCmd, setEditPresetCmd] = useState('');
+  const [editPresetArgs, setEditPresetArgs] = useState('');
+  const [editPresetCwd, setEditPresetCwd] = useState('');
+  const [editPresetProxy, setEditPresetProxy] = useState(false);
+  const [editPresetComms, setEditPresetComms] = useState(true);
 
   useEffect(() => {
     if (open) {
@@ -139,9 +150,11 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
       setFontFamily(config.font_family);
       setLineHeight(config.line_height ?? 1.28);
       setProxyDraft(config.proxy);
-      setUseProxy(false);
+      const matched = config.presets.find((p) => p.kind === kind);
+      setUseProxy(Boolean(matched?.use_proxy));
       setFleetUseProxy(false);
       setConfirmDeleteFleetId(null);
+      setEditingPresetId(null);
     }
   }, [
     open,
@@ -180,8 +193,15 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
 
   const handleKindChange = (k: AgentKind) => {
     setKind(k);
-    const defaultCmd = k === 'shell' ? '' : k === 'custom' ? '' : k;
+    const matched = config.presets.find((p) => p.kind === k);
+    const defaultCmd = matched?.command ?? (k === 'shell' ? '' : k === 'custom' ? '' : k);
     setCommand(defaultCmd);
+    setArgsText(matched?.args?.join(' ') ?? '');
+    setUseProxy(Boolean(matched?.use_proxy));
+    setInjectComms(matched?.inject_comms ?? true);
+    if (matched?.default_cwd) {
+      setCwd(matched.default_cwd);
+    }
     setName(k === 'shell' ? 'shell' : `${k}-agent`);
   };
 
@@ -304,6 +324,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
       default_cwd: null,
       env: {},
       inject_comms: true,
+      use_proxy: newPresetProxy,
     };
     await onSaveConfig({
       ...config,
@@ -312,9 +333,59 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
     setAddingPreset(false);
     setNewPresetLabel('');
     setNewPresetArgs('');
+    setNewPresetProxy(false);
+  };
+
+  const togglePresetProxy = async (preset: AgentPreset) => {
+    const nextVal = !Boolean(preset.use_proxy);
+    await onSaveConfig({
+      ...config,
+      presets: config.presets.map((p) =>
+        p.id === preset.id ? { ...p, use_proxy: nextVal } : p
+      ),
+    });
+  };
+
+  const startEditPreset = (p: AgentPreset) => {
+    if (editingPresetId === p.id) {
+      setEditingPresetId(null);
+      return;
+    }
+    setEditingPresetId(p.id);
+    setEditPresetKind(p.kind);
+    setEditPresetLabel(p.label);
+    setEditPresetCmd(p.command);
+    setEditPresetArgs(p.args.join(' '));
+    setEditPresetCwd(p.default_cwd || '');
+    setEditPresetProxy(Boolean(p.use_proxy));
+    setEditPresetComms(p.inject_comms);
+  };
+
+  const saveEditPreset = async () => {
+    if (!editingPresetId || !editPresetLabel.trim() || !editPresetCmd.trim()) return;
+    const nextPresets = config.presets.map((p) =>
+      p.id === editingPresetId
+        ? {
+            ...p,
+            kind: editPresetKind,
+            label: editPresetLabel.trim(),
+            command: editPresetCmd.trim(),
+            args: editPresetArgs.trim().split(/\s+/).filter(Boolean),
+            default_cwd: editPresetCwd.trim() || null,
+            use_proxy: editPresetProxy,
+            inject_comms: editPresetComms,
+          }
+        : p
+    );
+    await onSaveConfig({
+      ...config,
+      presets: nextPresets,
+    });
+    setEditingPresetId(null);
   };
 
   const deletePreset = async (id: string) => {
+    if (editingPresetId === id) setEditingPresetId(null);
     await onSaveConfig({
       ...config,
       presets: config.presets.filter((p) => p.id !== id),
@@ -1252,39 +1323,239 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                   <div className="space-y-1.5">
                     {config.presets.map((p) => {
                       const pm = AGENT_META[p.kind];
+                      const isEditing = editingPresetId === p.id;
+                      const proxyOn = Boolean(p.use_proxy);
                       return (
                         <div
                           key={p.id}
-                          className="px-3 py-2 rounded-xl flex items-center justify-between gap-2"
+                          className="rounded-xl overflow-hidden transition-colors"
                           style={{
                             background: 'var(--hig-surface)',
-                            border: '1px solid var(--hig-hairline)',
+                            border: `1px solid ${
+                              isEditing ? 'var(--hig-blue-border)' : 'var(--hig-hairline)'
+                            }`,
                           }}
                         >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className="px-1.5 py-[1px] rounded-md text-[9.5px] sf-mono font-semibold shrink-0"
-                              style={{ background: pm.tint, color: pm.hex }}
-                            >
-                              {pm.short}
-                            </span>
-                            <span className="text-[12px] font-medium truncate">{p.label}</span>
-                            <span
-                              className="text-[11px] sf-mono truncate"
-                              style={{ color: 'var(--hig-label-tertiary)' }}
-                            >
-                              {p.command} {p.args.join(' ')}
-                            </span>
+                          <div className="px-3 py-2 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className="px-1.5 py-[1px] rounded-md text-[9.5px] sf-mono font-semibold shrink-0"
+                                style={{ background: pm.tint, color: pm.hex }}
+                              >
+                                {pm.short}
+                              </span>
+                              <span className="text-[12px] font-medium truncate">{p.label}</span>
+                              <span
+                                className="text-[11px] sf-mono truncate"
+                                style={{ color: 'var(--hig-label-tertiary)' }}
+                              >
+                                {p.command} {p.args.join(' ')}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {/* 1-Click Per-Preset Proxy Toggle */}
+                              <button
+                                type="button"
+                                onClick={() => void togglePresetProxy(p)}
+                                title={
+                                  proxyOn
+                                    ? `点击切换：当前「${p.label}」一键拉起默认携带代理 (${config.proxy.http_proxy || '未配置'})`
+                                    : `点击切换：当前「${p.label}」一键拉起默认直连`
+                                }
+                                className="h-6 px-2.5 rounded-full text-[10.5px] font-medium inline-flex items-center gap-1 transition-all active:scale-[0.96] cursor-pointer"
+                                style={{
+                                  background: proxyOn
+                                    ? 'var(--hig-green-soft)'
+                                    : 'var(--hig-glass-pill)',
+                                  color: proxyOn
+                                    ? 'var(--hig-green)'
+                                    : 'var(--hig-label-secondary)',
+                                  border: `1px solid ${
+                                    proxyOn
+                                      ? 'var(--hig-green-border)'
+                                      : 'var(--hig-hairline)'
+                                  }`,
+                                }}
+                              >
+                                <Globe className="w-3 h-3 shrink-0" />
+                                <span>{proxyOn ? '带代理' : '直连'}</span>
+                              </button>
+
+                              {/* Edit Preset Button */}
+                              <button
+                                type="button"
+                                onClick={() => startEditPreset(p)}
+                                title="编辑预设名称、命令、参数与代理"
+                                className="hig-icon-btn w-6 h-6 rounded-md flex items-center justify-center shrink-0 cursor-pointer"
+                                style={{
+                                  background: isEditing ? 'var(--hig-blue-soft)' : 'transparent',
+                                  color: isEditing
+                                    ? 'var(--hig-blue)'
+                                    : 'var(--hig-label-secondary)',
+                                }}
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+
+                              {config.presets.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => void deletePreset(p.id)}
+                                  title="删除此预设"
+                                  className="hig-icon-btn w-6 h-6 rounded-md flex items-center justify-center shrink-0 cursor-pointer"
+                                  style={{ color: 'var(--hig-label-tertiary)' }}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          {config.presets.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => void deletePreset(p.id)}
-                              className="hig-icon-btn w-6 h-6 rounded-md flex items-center justify-center shrink-0 cursor-pointer"
-                              style={{ color: 'var(--hig-label-tertiary)' }}
+
+                          {/* Inline Preset Editor */}
+                          {isEditing && (
+                            <div
+                              className="px-3 pb-3 pt-2.5 space-y-2.5"
+                              style={{
+                                borderTop: '1px solid var(--hig-hairline)',
+                                background: 'var(--hig-row-hover)',
+                              }}
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                              <div className="grid grid-cols-12 gap-2">
+                                <div className="col-span-3 space-y-1">
+                                  <label
+                                    className="text-[10.5px]"
+                                    style={{ color: 'var(--hig-label-secondary)' }}
+                                  >
+                                    CLI 类型
+                                  </label>
+                                  <select
+                                    value={editPresetKind}
+                                    onChange={(e) => setEditPresetKind(e.target.value as AgentKind)}
+                                    className="hig-input hig-select w-full h-7 px-2 rounded-lg text-[11.5px]"
+                                  >
+                                    {KINDS.map((k) => (
+                                      <option key={k} value={k}>
+                                        {AGENT_META[k].label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div className="col-span-3 space-y-1">
+                                  <label
+                                    className="text-[10.5px]"
+                                    style={{ color: 'var(--hig-label-secondary)' }}
+                                  >
+                                    预设名称
+                                  </label>
+                                  <input
+                                    value={editPresetLabel}
+                                    onChange={(e) => setEditPresetLabel(e.target.value)}
+                                    placeholder="显示名称"
+                                    className="hig-input w-full h-7 px-2 rounded-lg text-[11.5px]"
+                                  />
+                                </div>
+                                <div className="col-span-3 space-y-1">
+                                  <label
+                                    className="text-[10.5px]"
+                                    style={{ color: 'var(--hig-label-secondary)' }}
+                                  >
+                                    启动命令
+                                  </label>
+                                  <input
+                                    value={editPresetCmd}
+                                    onChange={(e) => setEditPresetCmd(e.target.value)}
+                                    placeholder="claude"
+                                    className="hig-input w-full h-7 px-2 rounded-lg text-[11.5px] sf-mono"
+                                  />
+                                </div>
+                                <div className="col-span-3 space-y-1">
+                                  <label
+                                    className="text-[10.5px]"
+                                    style={{ color: 'var(--hig-label-secondary)' }}
+                                  >
+                                    默认参数
+                                  </label>
+                                  <input
+                                    value={editPresetArgs}
+                                    onChange={(e) => setEditPresetArgs(e.target.value)}
+                                    placeholder="可选"
+                                    className="hig-input w-full h-7 px-2 rounded-lg text-[11.5px] sf-mono"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="space-y-1">
+                                <label
+                                  className="text-[10.5px]"
+                                  style={{ color: 'var(--hig-label-secondary)' }}
+                                >
+                                  默认启动目录（留空则跟随当前目录或全局默认目录）
+                                </label>
+                                <div className="flex gap-1.5">
+                                  <input
+                                    value={editPresetCwd}
+                                    onChange={(e) => setEditPresetCwd(e.target.value)}
+                                    placeholder="留空自动继承"
+                                    className="hig-input flex-1 h-7 px-2 rounded-lg text-[11.5px] sf-mono"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => pickDir(setEditPresetCwd, editPresetCwd)}
+                                    className="hig-capsule h-7 px-2.5 text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                    style={{ color: 'var(--hig-label-primary)' }}
+                                  >
+                                    <FolderOpen className="w-3 h-3" />
+                                    选择
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-3 pt-0.5">
+                                <div className="flex flex-wrap items-center gap-4">
+                                  <div className="inline-flex items-center gap-2 text-[11.5px] select-none">
+                                    <HigSwitch
+                                      checked={editPresetProxy}
+                                      onChange={setEditPresetProxy}
+                                      ariaLabel="此预设默认携带代理"
+                                    />
+                                    <span style={{ color: 'var(--hig-label-primary)' }}>
+                                      默认携带代理
+                                    </span>
+                                  </div>
+                                  <div className="inline-flex items-center gap-2 text-[11.5px] select-none">
+                                    <HigSwitch
+                                      checked={editPresetComms}
+                                      onChange={setEditPresetComms}
+                                      ariaLabel="注入跨 Agent 通信桥"
+                                    />
+                                    <span style={{ color: 'var(--hig-label-secondary)' }}>
+                                      注入通信桥
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingPresetId(null)}
+                                    className="hig-capsule h-7 px-3 text-[11px] cursor-pointer"
+                                    style={{ color: 'var(--hig-label-secondary)' }}
+                                  >
+                                    取消
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!editPresetLabel.trim() || !editPresetCmd.trim()}
+                                    onClick={() => void saveEditPreset()}
+                                    className="hig-primary-btn h-7 px-3.5 rounded-full text-white disabled:opacity-40 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Save className="w-3 h-3" />
+                                    保存预设
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
                           )}
                         </div>
                       );
@@ -1293,50 +1564,64 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
 
                   <div className="hig-disclosure" data-open={addingPreset ? 'true' : 'false'}>
                     <div
-                      className="pt-2 mt-1 grid grid-cols-12 gap-1.5 items-center"
+                      className="pt-2.5 mt-1 space-y-2"
                       style={{ borderTop: '1px solid var(--hig-hairline)' }}
                     >
-                      <select
-                        value={newPresetKind}
-                        onChange={(e) => {
-                          const k = e.target.value as AgentKind;
-                          setNewPresetKind(k);
-                          if (k !== 'custom' && k !== 'shell') setNewPresetCmd(k);
-                        }}
-                        className="hig-input hig-select col-span-2 h-7 px-1.5 rounded-lg text-[11px]"
-                      >
-                        {KINDS.map((k) => (
-                          <option key={k} value={k}>
-                            {AGENT_META[k].label}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        value={newPresetLabel}
-                        onChange={(e) => setNewPresetLabel(e.target.value)}
-                        placeholder="预设名称"
-                        className="hig-input col-span-3 h-7 px-2 rounded-lg text-[11px]"
-                      />
-                      <input
-                        value={newPresetCmd}
-                        onChange={(e) => setNewPresetCmd(e.target.value)}
-                        placeholder="命令"
-                        className="hig-input col-span-2 h-7 px-2 rounded-lg text-[11px] sf-mono"
-                      />
-                      <input
-                        value={newPresetArgs}
-                        onChange={(e) => setNewPresetArgs(e.target.value)}
-                        placeholder="参数（可选）"
-                        className="hig-input col-span-3 h-7 px-2 rounded-lg text-[11px] sf-mono"
-                      />
-                      <button
-                        type="button"
-                        disabled={!newPresetLabel.trim() || !newPresetCmd.trim()}
-                        onClick={() => void saveNewPreset()}
-                        className="hig-primary-btn col-span-2 h-7 rounded-full text-white disabled:opacity-40 text-[11px] font-medium cursor-pointer"
-                      >
-                        添加
-                      </button>
+                      <div className="grid grid-cols-12 gap-1.5 items-center">
+                        <select
+                          value={newPresetKind}
+                          onChange={(e) => {
+                            const k = e.target.value as AgentKind;
+                            setNewPresetKind(k);
+                            if (k !== 'custom' && k !== 'shell') setNewPresetCmd(k);
+                          }}
+                          className="hig-input hig-select col-span-3 h-7 px-1.5 rounded-lg text-[11px]"
+                        >
+                          {KINDS.map((k) => (
+                            <option key={k} value={k}>
+                              {AGENT_META[k].label}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          value={newPresetLabel}
+                          onChange={(e) => setNewPresetLabel(e.target.value)}
+                          placeholder="预设名称"
+                          className="hig-input col-span-3 h-7 px-2 rounded-lg text-[11px]"
+                        />
+                        <input
+                          value={newPresetCmd}
+                          onChange={(e) => setNewPresetCmd(e.target.value)}
+                          placeholder="命令"
+                          className="hig-input col-span-3 h-7 px-2 rounded-lg text-[11px] sf-mono"
+                        />
+                        <input
+                          value={newPresetArgs}
+                          onChange={(e) => setNewPresetArgs(e.target.value)}
+                          placeholder="参数（可选）"
+                          className="hig-input col-span-3 h-7 px-2 rounded-lg text-[11px] sf-mono"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <div className="inline-flex items-center gap-2 text-[11.5px] select-none">
+                          <HigSwitch
+                            checked={newPresetProxy}
+                            onChange={setNewPresetProxy}
+                            ariaLabel="新预设默认携带代理"
+                          />
+                          <span style={{ color: 'var(--hig-label-secondary)' }}>
+                            启动时默认携带代理
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!newPresetLabel.trim() || !newPresetCmd.trim()}
+                          onClick={() => void saveNewPreset()}
+                          className="hig-primary-btn h-7 px-4 rounded-full text-white disabled:opacity-40 text-[11px] font-medium cursor-pointer"
+                        >
+                          添加预设
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>

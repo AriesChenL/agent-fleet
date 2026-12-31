@@ -97,6 +97,7 @@ export interface AgentPreset {
   default_cwd?: string | null;
   env: Record<string, string>;
   inject_comms: boolean;
+  use_proxy?: boolean;
 }
 
 export interface FleetMemberTemplate {

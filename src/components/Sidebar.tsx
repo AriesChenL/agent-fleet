@@ -115,7 +115,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [filter, setFilter] = useState('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [compact, setCompact] = useState(false);
-  const [launchWithProxy, setLaunchWithProxy] = useState(false);
+  const [proxyMode, setProxyMode] = useState<'preset' | 'proxy' | 'direct'>('preset');
+  const resolvePresetProxy = (p: AgentPreset) =>
+    proxyMode === 'proxy' ? true : proxyMode === 'direct' ? false : Boolean(p.use_proxy);
+  const cycleProxyMode = () =>
+    setProxyMode((m) => (m === 'preset' ? 'proxy' : m === 'proxy' ? 'direct' : 'preset'));
 
   // Session inline editing
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -947,28 +951,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           className="px-2 py-1 text-[10px] font-medium truncate"
                           style={{ color: 'var(--hig-label-secondary)' }}
                         >
-                          添加到「{ws}」（{launchWithProxy ? '带代理' : '直连'}）
+                          添加到「{ws}」
+                          {proxyMode === 'proxy'
+                            ? '（强制代理）'
+                            : proxyMode === 'direct'
+                            ? '（强制直连）'
+                            : '（按预设代理）'}
                         </div>
                         {presets.map((p) => {
                           const pm = AGENT_META[p.kind];
+                          const willProxy = resolvePresetProxy(p);
                           return (
                             <button
                               key={p.id}
                               onClick={() => {
                                 setGroupMenuTarget(null);
                                 setCollapsed((prev) => ({ ...prev, [ws]: false }));
-                                onQuickLaunchPreset(p, launchWithProxy, ws);
+                                onQuickLaunchPreset(p, willProxy, ws);
                               }}
-                              className="hig-menu-item w-full px-2 py-1.5 rounded-xl text-left flex items-center gap-2 cursor-pointer"
+                              className="hig-menu-item w-full px-2 py-1.5 rounded-xl text-left flex items-center justify-between gap-2 cursor-pointer"
                               style={{ color: 'var(--hig-label-primary)' }}
                             >
-                              <span
-                                className="px-1.5 py-[1px] rounded-md text-[9px] sf-mono font-semibold shrink-0"
-                                style={{ background: pm.tint, color: pm.hex }}
-                              >
-                                {pm.short}
+                              <span className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="px-1.5 py-[1px] rounded-md text-[9px] sf-mono font-semibold shrink-0"
+                                  style={{ background: pm.tint, color: pm.hex }}
+                                >
+                                  {pm.short}
+                                </span>
+                                <span className="text-[11.5px] truncate">{p.label}</span>
                               </span>
-                              <span className="text-[11.5px] truncate">{p.label}</span>
+                              {willProxy && (
+                                <span title="将携带代理启动" className="shrink-0 inline-flex">
+                                  <Globe
+                                    className="w-3 h-3"
+                                    style={{ color: 'var(--hig-green)' }}
+                                  />
+                                </span>
+                              )}
                             </button>
                           );
                         })}
@@ -1033,27 +1053,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
             <div className="flex items-center gap-1.5">
               <button
-                onClick={() => setLaunchWithProxy((v) => !v)}
+                onClick={cycleProxyMode}
                 title={
-                  launchWithProxy
-                    ? `当前一键拉起将携带代理 (${proxy.http_proxy || '未配置'})`
-                    : `当前一键拉起为直连 — 点击切换携带代理 (${proxy.http_proxy || '未配置'})`
+                  proxyMode === 'preset'
+                    ? '当前按每个预设各自的代理配置启动（点击可临时切换为全部代理 / 全部直连）'
+                    : proxyMode === 'proxy'
+                    ? `当前临时强制全部携带代理 (${proxy.http_proxy || '未配置'}) — 点击切换全部直连`
+                    : '当前临时强制全部直连 — 点击恢复按预设配置'
                 }
                 className="h-5 px-2 rounded-full text-[10.5px] font-medium inline-flex items-center gap-1 transition-all active:scale-[0.96] cursor-pointer"
                 style={{
-                  background: launchWithProxy ? 'var(--hig-green-soft)' : 'var(--hig-glass-pill)',
-                  color: launchWithProxy ? 'var(--hig-green)' : 'var(--hig-label-secondary)',
+                  background:
+                    proxyMode === 'proxy'
+                      ? 'var(--hig-green-soft)'
+                      : proxyMode === 'preset'
+                      ? 'var(--hig-blue-soft)'
+                      : 'var(--hig-glass-pill)',
+                  color:
+                    proxyMode === 'proxy'
+                      ? 'var(--hig-green)'
+                      : proxyMode === 'preset'
+                      ? 'var(--hig-blue)'
+                      : 'var(--hig-label-secondary)',
                   border: `1px solid ${
-                    launchWithProxy ? 'var(--hig-green-border)' : 'var(--hig-hairline)'
+                    proxyMode === 'proxy'
+                      ? 'var(--hig-green-border)'
+                      : proxyMode === 'preset'
+                      ? 'var(--hig-blue-border)'
+                      : 'var(--hig-hairline)'
                   }`,
                 }}
               >
                 <Globe className="w-2.5 h-2.5" />
-                <span>{launchWithProxy ? '带代理' : '直连'}</span>
+                <span>
+                  {proxyMode === 'preset'
+                    ? '按预设'
+                    : proxyMode === 'proxy'
+                    ? '全部代理'
+                    : '全部直连'}
+                </span>
               </button>
               <button
                 onClick={() => onOpenLauncher('presets')}
-                title="偏好设置、字体与 CLI 检测"
+                title="编辑预设代理、命令、字体与 CLI 检测"
                 className="hig-icon-btn w-5 h-5 rounded-md inline-flex items-center justify-center cursor-pointer"
                 style={{ color: 'var(--hig-blue)' }}
               >
@@ -1069,22 +1111,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 preset.kind === 'shell' || preset.kind === 'custom'
                   ? true
                   : availableClis[preset.command] ?? true;
+              const willProxy = resolvePresetProxy(preset);
               return (
                 <button
                   key={preset.id}
-                  onClick={() => onQuickLaunchPreset(preset, launchWithProxy)}
-                  title={`一键拉起 ${preset.label}（${launchWithProxy ? '携带代理' : '直连'}）`}
-                  className="hig-capsule h-7 px-2.5 min-w-0 flex items-center justify-between gap-1.5 cursor-pointer"
+                  onClick={() => onQuickLaunchPreset(preset, willProxy)}
+                  title={`一键拉起 ${preset.label}（${willProxy ? '携带代理' : '直连'}）`}
+                  className="hig-capsule h-7 px-2.5 min-w-0 flex items-center justify-between gap-1 cursor-pointer"
                   style={{ color: 'var(--hig-label-primary)' }}
                 >
                   <span className="flex items-center gap-1.5 min-w-0">
                     <Plus className="w-3 h-3 shrink-0 opacity-60" />
                     <span className="text-[11.5px] font-medium truncate">{preset.label}</span>
                   </span>
-                  <span
-                    className="w-1.5 h-1.5 rounded-full shrink-0"
-                    style={{ background: detected ? meta.hex : 'var(--hig-label-tertiary)' }}
-                  />
+                  <span className="flex items-center gap-1 shrink-0">
+                    {willProxy && (
+                      <Globe
+                        className="w-2.5 h-2.5 shrink-0"
+                        style={{ color: 'var(--hig-green)' }}
+                      />
+                    )}
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ background: detected ? meta.hex : 'var(--hig-label-tertiary)' }}
+                    />
+                  </span>
                 </button>
               );
             })}

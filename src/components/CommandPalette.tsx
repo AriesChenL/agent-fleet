@@ -166,13 +166,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(({
     }
 
     for (const p of presets) {
+      const willProxy = Boolean(p.use_proxy);
       list.push({
         id: `preset:${p.id}`,
         group: '快速新建',
-        title: `新建 ${p.label}（直连）`,
+        title: `新建 ${p.label}（${willProxy ? '带代理' : '直连'}）`,
         subtitle: `${p.command} ${p.args.join(' ')}`.trim(),
         badge: AGENT_META[p.kind].short,
-        run: () => onQuickLaunchPreset(p, false),
+        run: () => onQuickLaunchPreset(p, willProxy),
       });
     }
 

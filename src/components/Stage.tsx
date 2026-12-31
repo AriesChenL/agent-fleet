@@ -116,7 +116,7 @@ export const Stage: React.FC<StageProps> = ({
   onEnterFocus,
   onNotify,
 }) => {
-  const [welcomeProxyMode, setWelcomeProxyMode] = useState<'direct' | 'proxy'>('direct');
+  const [welcomeProxyMode, setWelcomeProxyMode] = useState<'preset' | 'direct' | 'proxy'>('preset');
   const [overviewFilter, setOverviewFilter] = useState<OverviewFilter>('all');
   const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null);
 
@@ -145,6 +145,12 @@ export const Stage: React.FC<StageProps> = ({
   }, [sessions, overviewFilter]);
 
   const welcomeProxy = welcomeProxyMode === 'proxy';
+  const resolveWelcomePresetProxy = (p: AgentPreset) =>
+    welcomeProxyMode === 'proxy'
+      ? true
+      : welcomeProxyMode === 'direct'
+      ? false
+      : Boolean(p.use_proxy);
 
   // Empty State: Apple HIG Welcome Canvas
   if (sessions.length === 0) {
@@ -164,15 +170,16 @@ export const Stage: React.FC<StageProps> = ({
                 原生 CLI · 完整子代理 Harness · 跨会话消息互通
               </div>
 
-              <HigSegmentedControl<'direct' | 'proxy'>
+              <HigSegmentedControl<'preset' | 'direct' | 'proxy'>
                 size="sm"
                 value={welcomeProxyMode}
                 onChange={setWelcomeProxyMode}
                 options={[
-                  { value: 'direct', label: '直连启动' },
+                  { value: 'preset', label: '按预设' },
+                  { value: 'direct', label: '全直连' },
                   {
                     value: 'proxy',
-                    label: '携带代理',
+                    label: '全代理',
                     icon: <Globe className="w-3 h-3" />,
                     activeTint: 'var(--hig-green-soft)',
                     activeColor: 'var(--hig-green)',
@@ -292,10 +299,11 @@ export const Stage: React.FC<StageProps> = ({
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               {presets.map((preset, idx) => {
                 const meta = AGENT_META[preset.kind];
+                const willProxy = resolveWelcomePresetProxy(preset);
                 return (
                   <button
                     key={preset.id}
-                    onClick={() => onQuickLaunchPreset(preset, welcomeProxy)}
+                    onClick={() => onQuickLaunchPreset(preset, willProxy)}
                     style={{
                       background: 'var(--hig-surface)',
                       border: '1px solid var(--hig-hairline)',
@@ -303,17 +311,31 @@ export const Stage: React.FC<StageProps> = ({
                     }}
                     className="hig-card hig-animate-card p-3.5 rounded-2xl text-left space-y-1.5 cursor-pointer"
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-1">
                       <span
                         className="px-1.5 py-[1px] rounded-md text-[10px] sf-mono font-semibold"
                         style={{ background: meta.tint, color: meta.hex }}
                       >
                         {meta.short}
                       </span>
-                      <Plus
-                        className="w-3.5 h-3.5"
-                        style={{ color: 'var(--hig-label-tertiary)' }}
-                      />
+                      <span className="inline-flex items-center gap-1">
+                        {willProxy && (
+                          <span
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded-full text-[9.5px] font-medium"
+                            style={{
+                              background: 'var(--hig-green-soft)',
+                              color: 'var(--hig-green)',
+                            }}
+                          >
+                            <Globe className="w-2.5 h-2.5" />
+                            代理
+                          </span>
+                        )}
+                        <Plus
+                          className="w-3.5 h-3.5"
+                          style={{ color: 'var(--hig-label-tertiary)' }}
+                        />
+                      </span>
                     </div>
                     <div
                       className="text-[13px] font-medium tracking-[-0.01em]"

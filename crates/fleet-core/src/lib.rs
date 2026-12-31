@@ -192,6 +192,8 @@ pub struct AgentPreset {
     pub env: HashMap<String, String>,
     #[serde(default = "default_true")]
     pub inject_comms: bool,
+    #[serde(default)]
+    pub use_proxy: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

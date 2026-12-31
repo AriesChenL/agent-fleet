@@ -41,6 +41,7 @@ pub fn default_config() -> AppConfig {
             default_cwd: None,
             env: HashMap::new(),
             inject_comms: true,
+            use_proxy: false,
         },
         AgentPreset {
             id: "codex".into(),
@@ -52,6 +53,7 @@ pub fn default_config() -> AppConfig {
             default_cwd: None,
             env: HashMap::new(),
             inject_comms: true,
+            use_proxy: false,
         },
         AgentPreset {
             id: "agy".into(),
@@ -63,6 +65,7 @@ pub fn default_config() -> AppConfig {
             default_cwd: None,
             env: HashMap::new(),
             inject_comms: true,
+            use_proxy: false,
         },
         AgentPreset {
             id: "shell".into(),
@@ -74,6 +77,7 @@ pub fn default_config() -> AppConfig {
             default_cwd: None,
             env: HashMap::new(),
             inject_comms: true,
+            use_proxy: false,
         },
     ];
 
