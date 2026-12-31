@@ -475,10 +475,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           }`,
         }}
       >
-        <div className="flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1.5 min-w-0">
+        <div className="relative h-5 flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
             <GripVertical
-              className="w-2.5 h-2.5 shrink-0 opacity-0 group-hover:opacity-45 -ml-1 cursor-grab"
+              className="w-2.5 h-2.5 shrink-0 opacity-0 group-hover:opacity-45 -ml-1 transition-opacity duration-150 cursor-grab"
               style={{ color: 'var(--hig-label-tertiary)' }}
             />
             <span
@@ -500,93 +500,106 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {slotNum && !confirmingClose && (
-              <span
-                className="px-1 py-0 rounded text-[9px] sf-mono font-semibold group-hover:hidden"
-                style={{
-                  background: 'var(--hig-blue-soft)',
-                  color: 'var(--hig-blue)',
-                }}
-                title={`当前显示在分屏槽位 P${slotNum}`}
-              >
-                P{slotNum}
-              </span>
-            )}
-            {s.unread_count > 0 && !confirmingClose && (
-              <span
-                className="px-1.5 rounded-full text-[10px] font-semibold text-white tabular"
-                style={{ background: 'var(--hig-blue)' }}
-              >
-                {s.unread_count}
-              </span>
-            )}
-            {num && num <= 9 && !confirmingClose && (
-              <span
-                className="text-[10.5px] sf-mono tabular group-hover:hidden"
-                style={{ color: 'var(--hig-label-tertiary)' }}
-              >
-                {num}
-              </span>
-            )}
+          {/* Trailing badges (fade out on hover without shifting layout) */}
+          {!confirmingClose && (
+            <div className="flex items-center gap-1 shrink-0 transition-opacity duration-150 group-hover:opacity-0 group-hover:pointer-events-none">
+              {slotNum && (
+                <span
+                  className="px-1 py-0 rounded text-[9px] sf-mono font-semibold"
+                  style={{
+                    background: 'var(--hig-blue-soft)',
+                    color: 'var(--hig-blue)',
+                  }}
+                  title={`当前显示在分屏槽位 P${slotNum}`}
+                >
+                  P{slotNum}
+                </span>
+              )}
+              {s.unread_count > 0 && (
+                <span
+                  className="px-1.5 rounded-full text-[10px] font-semibold text-white tabular"
+                  style={{ background: 'var(--hig-blue)' }}
+                >
+                  {s.unread_count}
+                </span>
+              )}
+              {num && num <= 9 && (
+                <span
+                  className="text-[10.5px] sf-mono tabular"
+                  style={{ color: 'var(--hig-label-tertiary)' }}
+                >
+                  {num}
+                </span>
+              )}
+            </div>
+          )}
 
-            {confirmingClose ? (
+          {/* Hover actions overlay (zero layout shift on hover) */}
+          {confirmingClose ? (
+            <button
+              onClick={(e) => handleCloseClick(s, e)}
+              className="px-2 py-0.5 rounded-full text-[10px] font-semibold text-white shrink-0 cursor-pointer"
+              style={{ background: 'var(--hig-red)' }}
+            >
+              确认关闭
+            </button>
+          ) : (
+            <div
+              className="absolute right-0 top-1/2 -translate-y-1/2 flex items-center gap-0.5 pl-2 rounded-lg opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity duration-150"
+              style={{
+                background: isActive
+                  ? 'var(--hig-blue-soft)'
+                  : s.status === 'needs_attention'
+                  ? 'var(--hig-orange-soft)'
+                  : 'var(--hig-surface-elevated)',
+              }}
+            >
               <button
-                onClick={(e) => handleCloseClick(s, e)}
-                className="px-2 py-0.5 rounded-full text-[10px] font-semibold text-white cursor-pointer"
-                style={{ background: 'var(--hig-red)' }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPinToSplit(s.id);
+                }}
+                title="加入分屏"
+                className="hig-icon-btn w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
+                style={{ color: 'var(--hig-label-secondary)' }}
               >
-                确认关闭
+                <Columns2 className="w-3 h-3" />
               </button>
-            ) : (
-              <div className="opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity duration-150 flex items-center gap-0.5">
+              <button
+                onClick={(e) => startEdit(s, e)}
+                title="重命名 / 移动分组"
+                className="hig-icon-btn w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
+                style={{ color: 'var(--hig-label-secondary)' }}
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+              {s.status === 'exited' && (
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
-                    onPinToSplit(s.id);
+                    onRelaunchSession(s.id);
                   }}
-                  title="加入分屏"
-                  className="hig-icon-btn p-1 rounded-md cursor-pointer"
-                  style={{ color: 'var(--hig-label-secondary)' }}
+                  title="重启会话"
+                  className="hig-icon-btn w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
+                  style={{ color: 'var(--hig-green)' }}
                 >
-                  <Columns2 className="w-3 h-3" />
+                  <RotateCcw className="w-3 h-3" />
                 </button>
-                <button
-                  onClick={(e) => startEdit(s, e)}
-                  title="重命名 / 移动分组"
-                  className="hig-icon-btn p-1 rounded-md cursor-pointer"
-                  style={{ color: 'var(--hig-label-secondary)' }}
-                >
-                  <Pencil className="w-3 h-3" />
-                </button>
-                {s.status === 'exited' && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRelaunchSession(s.id);
-                    }}
-                    title="重启会话"
-                    className="hig-icon-btn p-1 rounded-md cursor-pointer"
-                    style={{ color: 'var(--hig-green)' }}
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                  </button>
-                )}
-                <button
-                  onClick={(e) => handleCloseClick(s, e)}
-                  title={
-                    s.status === 'exited'
-                      ? '关闭会话'
-                      : '关闭会话（点击两次确认，Shift+点击直接关闭）'
-                  }
-                  className="hig-icon-btn p-1 rounded-md cursor-pointer"
-                  style={{ color: 'var(--hig-label-secondary)' }}
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            )}
-          </div>
+              )}
+              <button
+                onClick={(e) => handleCloseClick(s, e)}
+                title={
+                  s.status === 'exited'
+                    ? '关闭会话'
+                    : '关闭会话（点击两次确认，Shift+点击直接关闭）'
+                }
+                className="hig-icon-btn w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
+                style={{ color: 'var(--hig-label-secondary)' }}
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
         </div>
 
         {!compact && (
@@ -824,9 +837,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   border: `1px solid ${isDropTarget ? 'var(--hig-blue-border)' : 'transparent'}`,
                 }}
               >
-                {/* Group Header */}
+                {/* Group Header (strict fixed h-7 so hover actions NEVER cause vertical or horizontal layout bounce) */}
                 {isRenamingThis ? (
-                  <div ref={editGroupRef} className="px-1 py-0.5 flex items-center gap-1">
+                  <div ref={editGroupRef} className="h-7 px-1 flex items-center gap-1">
                     <input
                       autoFocus
                       onFocus={(e) => e.currentTarget.select()}
@@ -849,7 +862,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <div className="group/ws relative px-1.5 py-1 flex items-center justify-between gap-1">
+                  <div className="group/ws relative h-7 px-1.5 flex items-center justify-between gap-1">
                     <button
                       onClick={() => setCollapsed((prev) => ({ ...prev, [ws]: !prev[ws] }))}
                       onDoubleClick={(e) => {
@@ -859,7 +872,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         setCollapsed((prev) => ({ ...prev, [ws]: false }));
                       }}
                       title="单击折叠/展开，双击重命名分组"
-                      className="flex-1 flex items-center gap-1 min-w-0 text-[11px] font-semibold tracking-[-0.01em] text-left cursor-pointer"
+                      className="flex-1 h-full flex items-center gap-1 min-w-0 text-[11px] font-semibold tracking-[-0.01em] text-left cursor-pointer"
                       style={{ color: isDropTarget ? 'var(--hig-blue)' : 'var(--hig-label-secondary)' }}
                     >
                       <ChevronRight
@@ -876,15 +889,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       )}
                     </button>
 
-                    <div className="flex items-center gap-0.5 shrink-0">
+                    {/* Count & Hover Action Stack: pure opacity crossfade inside fixed-size slot */}
+                    <div className="relative h-5 min-w-[64px] flex items-center justify-end shrink-0">
                       <span
-                        className="tabular text-[10.5px] px-1 group-hover/ws:hidden"
+                        className={`tabular text-[10.5px] px-1 transition-opacity duration-150 ${
+                          groupMenuTarget === ws
+                            ? 'opacity-0 pointer-events-none'
+                            : 'opacity-100 group-hover/ws:opacity-0 group-hover/ws:pointer-events-none'
+                        }`}
                         style={{ color: 'var(--hig-label-tertiary)' }}
                       >
                         {items.length}
                       </span>
 
-                      <div className="hidden group-hover/ws:flex items-center gap-0.5">
+                      <div
+                        className={`absolute right-0 top-1/2 -translate-y-1/2 flex items-center gap-0.5 transition-opacity duration-150 ${
+                          groupMenuTarget === ws
+                            ? 'opacity-100 pointer-events-auto'
+                            : 'opacity-0 pointer-events-none group-hover/ws:opacity-100 group-hover/ws:pointer-events-auto'
+                        }`}
+                      >
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
