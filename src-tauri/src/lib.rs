@@ -86,6 +86,8 @@ pub fn run() {
             commands::close_session,
             commands::relaunch_session,
             commands::rename_session,
+            commands::rename_workspace_group,
+            commands::delete_workspace_group,
             commands::promote_session_to_agent,
             commands::reset_session_to_shell,
             commands::dismiss_attention,

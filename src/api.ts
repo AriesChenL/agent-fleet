@@ -101,6 +101,12 @@ export const fleetApi = {
       injectComms: payload.injectComms,
     }),
 
+  renameWorkspaceGroup: (oldName: string, newName: string): Promise<AppConfig> =>
+    invoke('rename_workspace_group', { oldName, newName }),
+
+  deleteWorkspaceGroup: (name: string): Promise<AppConfig> =>
+    invoke('delete_workspace_group', { name }),
+
   resetSessionToShell: (sessionId: string): Promise<SessionInfo> =>
     invoke('reset_session_to_shell', { sessionId }),
 

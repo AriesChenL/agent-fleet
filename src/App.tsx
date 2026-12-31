@@ -29,6 +29,7 @@ import type {
 const FALLBACK_CONFIG: AppConfig = {
   presets: [],
   fleets: [],
+  groups: ['Default'],
   default_cwd: '~',
   font_size: 13,
   font_family: '"SF Mono", ui-monospace, Menlo, Consolas, monospace',
@@ -337,9 +338,72 @@ export default function App() {
     [visibleSessionIds]
   );
 
+  const ensureGroupExists = useCallback(
+    (groupName: string) => {
+      const trimmed = groupName.trim();
+      if (!trimmed) return;
+      const existing = config.groups ?? ['Default'];
+      if (existing.includes(trimmed)) return;
+      const nextCfg: AppConfig = {
+        ...config,
+        groups: [...existing, trimmed],
+      };
+      setConfig(nextCfg);
+      fleetApi.saveConfig(nextCfg).catch(() => {});
+    },
+    [config]
+  );
+
+  const createGroup = useCallback(
+    (name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      const existing = config.groups ?? ['Default'];
+      if (existing.includes(trimmed)) {
+        showToast(`分组「${trimmed}」已存在`);
+        return;
+      }
+      const nextCfg: AppConfig = {
+        ...config,
+        groups: [...existing, trimmed],
+      };
+      setConfig(nextCfg);
+      fleetApi.saveConfig(nextCfg).catch(() => {});
+      showToast(`已创建分组「${trimmed}」`);
+    },
+    [config, showToast]
+  );
+
+  const renameGroup = useCallback(
+    async (oldName: string, newName: string) => {
+      try {
+        const saved = await fleetApi.renameWorkspaceGroup(oldName, newName);
+        setConfig(saved);
+        showToast(`已将分组重命名为「${newName}」`);
+      } catch (err) {
+        showToast(`重命名分组失败: ${String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const deleteGroup = useCallback(
+    async (name: string) => {
+      try {
+        const saved = await fleetApi.deleteWorkspaceGroup(name);
+        setConfig(saved);
+        showToast(`已删除分组「${name}」，组内会话已移至 Default`);
+      } catch (err) {
+        showToast(`删除分组失败: ${String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
   const spawnSingle = useCallback(
     async (req: SpawnSessionRequest) => {
       try {
+        ensureGroupExists(req.workspace);
         const created = await fleetApi.spawnSession(req);
         setSessions((prev) =>
           prev.some((s) => s.id === created.id) ? prev : [...prev, created]
@@ -352,14 +416,14 @@ export default function App() {
         showToast(`启动失败: ${String(err)}`);
       }
     },
-    [layout, showToast]
+    [ensureGroupExists, layout, showToast]
   );
 
   const quickLaunchPreset = useCallback(
-    async (preset: AgentPreset, useProxy = false) => {
+    async (preset: AgentPreset, useProxy = false, targetWorkspace?: string) => {
       const activeSession = sessions.find((s) => s.id === activeSessionId);
       const cwd = preset.default_cwd || activeSession?.cwd || config.default_cwd;
-      const workspace = activeSession?.workspace || 'Default';
+      const workspace = targetWorkspace || activeSession?.workspace || 'Default';
       await spawnSingle({
         name: preset.id,
         workspace,
@@ -731,6 +795,7 @@ export default function App() {
         <Sidebar
           open={sidebarOpen}
           sessions={sessions}
+          groups={config.groups ?? ['Default']}
           activeSessionId={activeSessionId}
           visibleSessionIds={visibleSessionIds}
           presets={config.presets}
@@ -743,7 +808,12 @@ export default function App() {
           onRelaunchSession={(id) => void relaunchSession(id)}
           onRenameSession={renameSession}
           onDismissAttention={(id) => void dismissAttention(id)}
-          onQuickLaunchPreset={(preset, useProxy) => void quickLaunchPreset(preset, useProxy)}
+          onCreateGroup={createGroup}
+          onRenameGroup={(oldName, newName) => void renameGroup(oldName, newName)}
+          onDeleteGroup={(name) => void deleteGroup(name)}
+          onQuickLaunchPreset={(preset, useProxy, ws) =>
+            void quickLaunchPreset(preset, useProxy, ws)
+          }
           onOpenLauncher={(tab) => setLauncherState({ open: true, tab })}
           onRefocusTerminal={refocusActiveTerminal}
         />

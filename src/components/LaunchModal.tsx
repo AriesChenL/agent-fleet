@@ -443,14 +443,20 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                     </div>
                     <div className="space-y-1">
                       <label className="text-[11px]" style={{ color: 'var(--hig-label-secondary)' }}>
-                        工作区分组
+                        工作区分组（可选择或直接输新分组名）
                       </label>
                       <input
+                        list="agent-fleet-groups-list"
                         value={workspace}
                         onChange={(e) => setWorkspace(e.target.value)}
                         placeholder="Default"
                         className="hig-input w-full h-8 px-2.5 rounded-lg text-[12px]"
                       />
+                      <datalist id="agent-fleet-groups-list">
+                        {(config.groups ?? ['Default']).map((g) => (
+                          <option key={g} value={g} />
+                        ))}
+                      </datalist>
                     </div>
                   </div>
 

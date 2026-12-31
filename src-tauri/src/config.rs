@@ -152,6 +152,7 @@ pub fn default_config() -> AppConfig {
     AppConfig {
         presets,
         fleets,
+        groups: vec!["Default".into()],
         default_cwd: default_home_dir(),
         font_size: 13,
         font_family: "\"SF Mono\", ui-monospace, Menlo, Consolas, monospace".into(),

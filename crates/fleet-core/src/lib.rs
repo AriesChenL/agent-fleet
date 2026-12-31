@@ -294,10 +294,16 @@ fn default_line_height() -> f32 {
     1.28
 }
 
+fn default_groups() -> Vec<String> {
+    vec!["Default".to_string()]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub presets: Vec<AgentPreset>,
     pub fleets: Vec<FleetTemplate>,
+    #[serde(default = "default_groups")]
+    pub groups: Vec<String>,
     pub default_cwd: String,
     pub font_size: u16,
     pub font_family: String,

@@ -487,6 +487,26 @@ impl PtyManager {
         Ok(updated)
     }
 
+    /// Reassigns all live sessions from `old_workspace` to `new_workspace` (used when renaming or deleting a group).
+    pub fn reassign_workspace(&self, old_workspace: &str, new_workspace: &str) -> Vec<SessionInfo> {
+        let mut updated = Vec::new();
+        {
+            let map = self.sessions.read();
+            for rt in map.values() {
+                let mut guard = rt.lock();
+                if guard.info.workspace == old_workspace {
+                    guard.info.workspace = new_workspace.to_string();
+                    guard.orig_req.workspace = new_workspace.to_string();
+                    updated.push(guard.info.clone());
+                }
+            }
+        }
+        for info in &updated {
+            self.sink.emit_session_update(info.clone());
+        }
+        updated
+    }
+
     /// Resets a session's UI metadata back to Shell without killing its live PTY
     /// (useful after pressing Ctrl+C inside a promoted agent to drop back to shell).
     pub fn reset_to_shell(&self, session_id: &str) -> Result<SessionInfo> {

@@ -185,6 +185,58 @@ pub fn promote_session_to_agent(
 }
 
 #[tauri::command]
+pub fn rename_workspace_group(
+    state: State<'_, AppState>,
+    old_name: String,
+    new_name: String,
+) -> Result<AppConfig, String> {
+    let target = new_name.trim().to_string();
+    if target.is_empty() {
+        return Err("Group name cannot be empty".into());
+    }
+    state.pty.reassign_workspace(&old_name, &target);
+    let updated_cfg = {
+        let mut cfg = state.config.write();
+        let mut next: Vec<String> = Vec::new();
+        for g in &cfg.groups {
+            let mapped = if g == &old_name { &target } else { g };
+            if !next.contains(mapped) {
+                next.push(mapped.clone());
+            }
+        }
+        if !next.contains(&target) {
+            next.push(target);
+        }
+        cfg.groups = next;
+        cfg.clone()
+    };
+    config::save_config(&updated_cfg).map_err(|e| format!("{:#}", e))?;
+    Ok(updated_cfg)
+}
+
+#[tauri::command]
+pub fn delete_workspace_group(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<AppConfig, String> {
+    if name == "Default" {
+        return Err("Cannot delete Default group".into());
+    }
+    // Safely move any running sessions in this group back to Default (never kills them)
+    state.pty.reassign_workspace(&name, "Default");
+    let updated_cfg = {
+        let mut cfg = state.config.write();
+        cfg.groups.retain(|g| g != &name);
+        if !cfg.groups.iter().any(|g| g == "Default") {
+            cfg.groups.insert(0, "Default".into());
+        }
+        cfg.clone()
+    };
+    config::save_config(&updated_cfg).map_err(|e| format!("{:#}", e))?;
+    Ok(updated_cfg)
+}
+
+#[tauri::command]
 pub fn reset_session_to_shell(
     state: State<'_, AppState>,
     session_id: String,

@@ -148,6 +148,7 @@ export interface ProxyCheckResult {
 export interface AppConfig {
   presets: AgentPreset[];
   fleets: FleetTemplate[];
+  groups?: string[];
   default_cwd: string;
   font_size: number;
   font_family: string;
