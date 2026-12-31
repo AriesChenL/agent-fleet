@@ -700,6 +700,19 @@ mod tests {
         assert_eq!(parsed.all_proxy, "socks5://127.0.0.1:7898");
     }
 
+    #[test]
+    fn windows_reg_proxy_parser_extracts_ports() {
+        let sample = r#"
+HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings
+    ProxyEnable    REG_DWORD    0x1
+    ProxyServer    REG_SZ    127.0.0.1:7890
+"#;
+        let parsed = config::parse_windows_reg_proxy(sample).expect("should parse");
+        assert!(parsed.found);
+        assert_eq!(parsed.http_proxy, "http://127.0.0.1:7890");
+        assert_eq!(parsed.https_proxy, "http://127.0.0.1:7890");
+    }
+
     #[tokio::test]
     async fn workspace_snapshot_restores_and_resumes_in_place() {
         let cfg = Arc::new(RwLock::new(config::default_config()));

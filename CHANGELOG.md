@@ -5,6 +5,11 @@ All notable changes to **Agent Fleet** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-31
+
+### Fixed
+- Fixed Windows-only Rust borrow-after-move error in `detect_os_system_proxy` (`src-tauri/src/config.rs`) and added cross-platform unit test `windows_reg_proxy_parser_extracts_ports`.
+
 ## [0.2.3] - 2026-12-31
 
 ### Added

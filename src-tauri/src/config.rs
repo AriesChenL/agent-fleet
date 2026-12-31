@@ -410,6 +410,11 @@ fn detect_os_system_proxy() -> Option<DetectedProxy> {
         return None;
     }
     let text = String::from_utf8_lossy(&output.stdout);
+    parse_windows_reg_proxy(&text)
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn parse_windows_reg_proxy(text: &str) -> Option<DetectedProxy> {
     let mut enabled = false;
     let mut server = String::new();
     for line in text.lines() {
@@ -455,19 +460,21 @@ fn detect_os_system_proxy() -> Option<DetectedProxy> {
     if http_proxy.is_empty() && https_proxy.is_empty() && all_proxy.is_empty() {
         return None;
     }
+    let final_http = if http_proxy.is_empty() {
+        https_proxy.clone()
+    } else {
+        http_proxy.clone()
+    };
+    let final_https = if https_proxy.is_empty() {
+        http_proxy
+    } else {
+        https_proxy
+    };
     Some(DetectedProxy {
         found: true,
         source: "Windows 系统代理".into(),
-        http_proxy: if http_proxy.is_empty() {
-            https_proxy.clone()
-        } else {
-            http_proxy
-        },
-        https_proxy: if https_proxy.is_empty() {
-            http_proxy.clone()
-        } else {
-            https_proxy
-        },
+        http_proxy: final_http,
+        https_proxy: final_https,
         all_proxy,
     })
 }
