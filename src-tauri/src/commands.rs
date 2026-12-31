@@ -146,10 +146,11 @@ pub fn close_session(state: State<'_, AppState>, session_id: String) -> Result<(
 pub fn relaunch_session(
     state: State<'_, AppState>,
     session_id: String,
+    use_proxy: Option<bool>,
 ) -> Result<SessionInfo, String> {
     state
         .pty
-        .relaunch_session(&session_id)
+        .relaunch_session(&session_id, use_proxy)
         .map_err(|e| format!("{:#}", e))
 }
 
@@ -180,6 +181,40 @@ pub fn promote_session_to_agent(
     state
         .pty
         .promote_to_agent(&session_id, kind, command, args, role, inject_comms)
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub fn reset_session_to_shell(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<SessionInfo, String> {
+    state
+        .pty
+        .reset_to_shell(&session_id)
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub fn dismiss_attention(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<SessionInfo, String> {
+    state
+        .pty
+        .dismiss_attention(&session_id)
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub fn toggle_shell_proxy(
+    state: State<'_, AppState>,
+    session_id: String,
+    enable: bool,
+) -> Result<SessionInfo, String> {
+    state
+        .pty
+        .toggle_shell_proxy(&session_id, enable)
         .map_err(|e| format!("{:#}", e))
 }
 
@@ -229,8 +264,18 @@ pub async fn check_proxy(
     state: State<'_, AppState>,
     proxy_override: Option<ProxyConfig>,
 ) -> Result<ProxyCheckResult, String> {
-    let cfg = proxy_override.unwrap_or_else(|| state.config.read().proxy.clone());
+    let mut cfg = proxy_override.unwrap_or_else(|| state.config.read().proxy.clone());
+    // When testing proxy connectivity explicitly, always probe via the configured proxy ports
+    if proxy_override_is_default_check(&cfg) {
+        cfg.enabled = true;
+    }
     tokio::task::spawn_blocking(move || config::check_proxy(&cfg))
         .await
         .map_err(|e| format!("Proxy check task failed: {}", e))
+}
+
+fn proxy_override_is_default_check(cfg: &ProxyConfig) -> bool {
+    !cfg.http_proxy.trim().is_empty()
+        || !cfg.https_proxy.trim().is_empty()
+        || !cfg.all_proxy.trim().is_empty()
 }

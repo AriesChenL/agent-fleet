@@ -53,16 +53,17 @@ impl MessageBroker {
 
     pub async fn send_message(&self, req: SendMessageRequest) -> SendMessageResponse {
         let from_id = req.from_id.clone().unwrap_or_else(|| "human".to_string());
-        let from_name = req.from_name.clone().unwrap_or_else(|| {
-            if from_id == "human" {
-                "You".to_string()
-            } else {
-                self.pty
-                    .get_session(&from_id)
-                    .map(|s| s.name)
-                    .unwrap_or_else(|| from_id.clone())
-            }
-        });
+        // Always resolve the live session name from PtyManager first so renamed sessions
+        // never send messages under a stale FLEET_SESSION_NAME env var.
+        let from_name = if from_id == "human" {
+            req.from_name.clone().unwrap_or_else(|| "You".to_string())
+        } else {
+            self.pty
+                .get_session(&from_id)
+                .map(|s| s.name)
+                .or_else(|| req.from_name.clone())
+                .unwrap_or_else(|| from_id.clone())
+        };
 
         let sender_workspace = self.pty.get_session(&from_id).map(|s| s.workspace);
 

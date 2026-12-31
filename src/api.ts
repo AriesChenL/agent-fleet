@@ -68,8 +68,8 @@ export const fleetApi = {
   closeSession: (sessionId: string): Promise<void> =>
     invoke('close_session', { sessionId }),
 
-  relaunchSession: (sessionId: string): Promise<SessionInfo> =>
-    invoke('relaunch_session', { sessionId }),
+  relaunchSession: (sessionId: string, useProxy?: boolean | null): Promise<SessionInfo> =>
+    invoke('relaunch_session', { sessionId, useProxy: useProxy ?? null }),
 
   renameSession: (
     sessionId: string,
@@ -100,6 +100,15 @@ export const fleetApi = {
       role: payload.role ?? null,
       injectComms: payload.injectComms,
     }),
+
+  resetSessionToShell: (sessionId: string): Promise<SessionInfo> =>
+    invoke('reset_session_to_shell', { sessionId }),
+
+  dismissAttention: (sessionId: string): Promise<SessionInfo> =>
+    invoke('dismiss_attention', { sessionId }),
+
+  toggleShellProxy: (sessionId: string, enable: boolean): Promise<SessionInfo> =>
+    invoke('toggle_shell_proxy', { sessionId, enable }),
 
   markSessionRead: (sessionId: string): Promise<SessionInfo | null> =>
     invoke('mark_session_read', { sessionId }),

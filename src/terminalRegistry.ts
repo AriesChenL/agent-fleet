@@ -1,5 +1,6 @@
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { base64ToUint8Array, fleetApi } from './api';
@@ -9,14 +10,15 @@ export interface TerminalEntry {
   sessionId: string;
   term: Terminal;
   fitAddon: FitAddon;
+  searchAddon: SearchAddon;
   hostEl: HTMLDivElement;
   opened: boolean;
   webglLoaded: boolean;
   replayed: boolean;
   pendingWrites: Uint8Array[];
+  scrollListeners: Set<(scrolledUp: boolean) => void>;
 }
 
-/* Apple HIG macOS Dark Terminal Palette (Neutral Graphite + System Colors) */
 const DARK_THEME: ITheme = {
   background: '#121214',
   foreground: '#ececef',
@@ -41,7 +43,6 @@ const DARK_THEME: ITheme = {
   brightWhite: '#ffffff',
 };
 
-/* Apple HIG macOS Light Terminal Palette */
 const LIGHT_THEME: ITheme = {
   background: '#ffffff',
   foreground: '#1d1d1f',
@@ -117,26 +118,49 @@ class TerminalRegistry {
     });
 
     const fitAddon = new FitAddon();
+    const searchAddon = new SearchAddon();
     term.loadAddon(fitAddon);
+    term.loadAddon(searchAddon);
     term.loadAddon(new WebLinksAddon());
 
     term.onData((data) => {
       fleetApi.writePty(sessionId, data).catch(() => {});
     });
 
+    const scrollListeners = new Set<(scrolledUp: boolean) => void>();
+    const emitScroll = () => {
+      const buf = term.buffer.active;
+      const scrolledUp = buf.baseY - buf.viewportY > 3;
+      for (const cb of scrollListeners) cb(scrolledUp);
+    };
+    term.onScroll(emitScroll);
+    term.onLineFeed(emitScroll);
+
     const entry: TerminalEntry = {
       sessionId,
       term,
       fitAddon,
+      searchAddon,
       hostEl,
       opened: false,
       webglLoaded: false,
       replayed: false,
       pendingWrites: [],
+      scrollListeners,
     };
 
     this.map.set(sessionId, entry);
     return entry;
+  }
+
+  subscribeScroll(sessionId: string, cb: (scrolledUp: boolean) => void): () => void {
+    const entry = this.getOrCreate(sessionId);
+    entry.scrollListeners.add(cb);
+    const buf = entry.term.buffer.active;
+    cb(buf.baseY - buf.viewportY > 3);
+    return () => {
+      entry.scrollListeners.delete(cb);
+    };
   }
 
   attach(sessionId: string, container: HTMLElement): TerminalEntry {
@@ -206,6 +230,35 @@ class TerminalRegistry {
     }
   }
 
+  findNext(sessionId: string, query: string): boolean {
+    const entry = this.map.get(sessionId);
+    if (!entry || !query) return false;
+    return entry.searchAddon.findNext(query, {
+      caseSensitive: false,
+      incremental: false,
+    });
+  }
+
+  findPrevious(sessionId: string, query: string): boolean {
+    const entry = this.map.get(sessionId);
+    if (!entry || !query) return false;
+    return entry.searchAddon.findPrevious(query, {
+      caseSensitive: false,
+    });
+  }
+
+  clearSearch(sessionId: string) {
+    const entry = this.map.get(sessionId);
+    entry?.searchAddon.clearDecorations();
+  }
+
+  scrollToBottom(sessionId: string) {
+    const entry = this.map.get(sessionId);
+    if (!entry) return;
+    entry.term.scrollToBottom();
+    entry.term.focus();
+  }
+
   focus(sessionId: string) {
     const entry = this.map.get(sessionId);
     if (entry?.opened) {
@@ -234,6 +287,7 @@ class TerminalRegistry {
     } catch {
       // ignore
     }
+    entry.scrollListeners.clear();
     entry.hostEl.remove();
     this.map.delete(sessionId);
   }

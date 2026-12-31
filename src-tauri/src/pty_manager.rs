@@ -322,6 +322,10 @@ impl PtyManager {
     }
 
     fn ensure_unique_name(&self, desired: &str) -> String {
+        self.ensure_unique_name_excluding(desired, None)
+    }
+
+    fn ensure_unique_name_excluding(&self, desired: &str, exclude_id: Option<&str>) -> String {
         let base = if desired.trim().is_empty() {
             "agent".to_string()
         } else {
@@ -330,8 +334,9 @@ impl PtyManager {
         let existing: Vec<String> = self
             .sessions
             .read()
-            .values()
-            .map(|rt| rt.lock().info.name.to_lowercase())
+            .iter()
+            .filter(|(id, _)| exclude_id.map(|ex| ex != id.as_str()).unwrap_or(true))
+            .map(|(_, rt)| rt.lock().info.name.to_lowercase())
             .collect();
         if !existing.contains(&base.to_lowercase()) {
             return base;
@@ -454,15 +459,19 @@ impl PtyManager {
         role: Option<String>,
         workspace: Option<String>,
     ) -> Result<SessionInfo> {
+        let deduped_name = name
+            .filter(|s| !s.trim().is_empty())
+            .map(|n| self.ensure_unique_name_excluding(&n, Some(session_id)));
+
         let updated = {
             let map = self.sessions.read();
             let rt = map
                 .get(session_id)
                 .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
             let mut guard = rt.lock();
-            if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
-                guard.info.name = n.trim().to_string();
-                guard.orig_req.name = guard.info.name.clone();
+            if let Some(n) = deduped_name {
+                guard.info.name = n.clone();
+                guard.orig_req.name = n;
             }
             if let Some(r) = role {
                 guard.info.role = r.trim().to_string();
@@ -474,6 +483,109 @@ impl PtyManager {
             }
             guard.info.clone()
         };
+        self.sink.emit_session_update(updated.clone());
+        Ok(updated)
+    }
+
+    /// Resets a session's UI metadata back to Shell without killing its live PTY
+    /// (useful after pressing Ctrl+C inside a promoted agent to drop back to shell).
+    pub fn reset_to_shell(&self, session_id: &str) -> Result<SessionInfo> {
+        let updated = {
+            let map = self.sessions.read();
+            let rt = map
+                .get(session_id)
+                .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
+            let mut guard = rt.lock();
+            guard.info.kind = fleet_core::AgentKind::Shell;
+            guard.info.command = fleet_core::AgentKind::Shell.default_command().to_string();
+            guard.info.args.clear();
+            if guard.info.role == "主开发" || guard.info.role == "自主执行" {
+                guard.info.role = "终端".to_string();
+            }
+            guard.info.clone()
+        };
+        self.sink.emit_session_update(updated.clone());
+        Ok(updated)
+    }
+
+    /// Dismisses a NeedsAttention banner (e.g. false-positive prompt heuristic) back to Idle.
+    pub fn dismiss_attention(&self, session_id: &str) -> Result<SessionInfo> {
+        let updated = {
+            let map = self.sessions.read();
+            let rt = map
+                .get(session_id)
+                .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
+            let mut guard = rt.lock();
+            guard.info.attention_reason = None;
+            guard.info.unread_count = 0;
+            if guard.info.status == SessionStatus::NeedsAttention {
+                guard.info.status = SessionStatus::Idle;
+                guard.explicit_status_until = Some(Instant::now() + Duration::from_secs(60));
+            }
+            guard.info.clone()
+        };
+        self.sink.emit_session_update(updated.clone());
+        Ok(updated)
+    }
+
+    /// Toggles proxy env vars in-place inside a running Shell session by executing export/unset.
+    pub fn toggle_shell_proxy(&self, session_id: &str, enable: bool) -> Result<SessionInfo> {
+        let proxy = self.config.read().proxy.clone();
+        let (writer, updated) = {
+            let map = self.sessions.read();
+            let rt = map
+                .get(session_id)
+                .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
+            let mut guard = rt.lock();
+            if guard.info.status == SessionStatus::Exited {
+                return Err(anyhow!("Session has exited"));
+            }
+            guard.info.proxy_enabled = enable;
+            guard.orig_req.use_proxy = Some(enable);
+            (guard.writer.clone(), guard.info.clone())
+        };
+
+        let np = crate::config::normalized_no_proxy(&proxy.no_proxy);
+        #[cfg(not(target_os = "windows"))]
+        let cmd = if enable {
+            format!(
+                "export http_proxy='{}' HTTP_PROXY='{}' https_proxy='{}' HTTPS_PROXY='{}' all_proxy='{}' ALL_PROXY='{}' no_proxy='{}' NO_PROXY='{}'\r",
+                proxy.http_proxy.trim(),
+                proxy.http_proxy.trim(),
+                proxy.https_proxy.trim(),
+                proxy.https_proxy.trim(),
+                proxy.all_proxy.trim(),
+                proxy.all_proxy.trim(),
+                np,
+                np
+            )
+        } else {
+            "unset http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY\r".to_string()
+        };
+
+        #[cfg(target_os = "windows")]
+        let cmd = if enable {
+            format!(
+                "$env:http_proxy='{}'; $env:HTTP_PROXY='{}'; $env:https_proxy='{}'; $env:HTTPS_PROXY='{}'; $env:all_proxy='{}'; $env:ALL_PROXY='{}'; $env:no_proxy='{}'; $env:NO_PROXY='{}'\r",
+                proxy.http_proxy.trim(),
+                proxy.http_proxy.trim(),
+                proxy.https_proxy.trim(),
+                proxy.https_proxy.trim(),
+                proxy.all_proxy.trim(),
+                proxy.all_proxy.trim(),
+                np,
+                np
+            )
+        } else {
+            "Remove-Item Env:http_proxy,Env:HTTP_PROXY,Env:https_proxy,Env:HTTPS_PROXY,Env:all_proxy,Env:ALL_PROXY -ErrorAction SilentlyContinue\r".to_string()
+        };
+
+        {
+            let mut w = writer.lock();
+            w.write_all(cmd.as_bytes())?;
+            w.flush()?;
+        }
+
         self.sink.emit_session_update(updated.clone());
         Ok(updated)
     }
@@ -613,8 +725,12 @@ impl PtyManager {
         Ok(())
     }
 
-    pub fn relaunch_session(&self, session_id: &str) -> Result<SessionInfo> {
-        let orig_req = {
+    pub fn relaunch_session(
+        &self,
+        session_id: &str,
+        use_proxy_override: Option<bool>,
+    ) -> Result<SessionInfo> {
+        let mut orig_req = {
             let map = self.sessions.read();
             let rt = map
                 .get(session_id)
@@ -622,6 +738,9 @@ impl PtyManager {
             let req = rt.lock().orig_req.clone();
             req
         };
+        if let Some(override_val) = use_proxy_override {
+            orig_req.use_proxy = Some(override_val);
+        }
         self.close_session(session_id)?;
         self.spawn_session(orig_req)
     }

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Copy, X } from 'lucide-react';
 import { fleetApi, isTauriRuntime } from './api';
 import { CommandPalette } from './components/CommandPalette';
 import { LaunchModal } from './components/LaunchModal';
@@ -7,6 +7,7 @@ import { MessageDrawer } from './components/MessageDrawer';
 import { Sidebar } from './components/Sidebar';
 import { Stage } from './components/Stage';
 import { TopBar } from './components/TopBar';
+import { usePresence } from './hooks/usePresence';
 import { useShortcuts } from './hooks/useShortcuts';
 import { terminalRegistry } from './terminalRegistry';
 import type {
@@ -55,30 +56,68 @@ export default function App() {
   });
 
   const [layout, setLayout] = useState<LayoutMode>('focus');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [searchSessionId, setSearchSessionId] = useState<string | null>(null);
   const [slotIds, setSlotIds] = useState<string[]>([]);
   const [commsOpen, setCommsOpen] = useState(false);
-  const [commsTarget, setCommsTarget] = useState('*');
+  const [commsTarget, setCommsTarget] = useState<{ name: string; seq: number }>({
+    name: '*',
+    seq: 0,
+  });
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [launcherState, setLauncherState] = useState<{
     open: boolean;
     tab: 'single' | 'fleet' | 'proxy' | 'presets';
   }>({ open: false, tab: 'single' });
+
   const [proxyCheck, setProxyCheck] = useState<ProxyCheckResult | null>(null);
   const [checkingProxy, setCheckingProxy] = useState(false);
+
   const [peekData, setPeekData] = useState<PeekResponse | null>(null);
+  const lastPeekRef = useRef<PeekResponse | null>(null);
+  if (peekData) lastPeekRef.current = peekData;
+  const peekPresence = usePresence(Boolean(peekData), 220);
+
   const [toast, setToast] = useState<string | null>(null);
+  const lastToastRef = useRef<string | null>(null);
+  if (toast) lastToastRef.current = toast;
+  const toastTimerRef = useRef<number | null>(null);
+  const toastPresence = usePresence(Boolean(toast), 200);
+
+  const activeSessionIdRef = useRef<string | null>(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+
+  const refocusActiveTerminal = useCallback(() => {
+    requestAnimationFrame(() => {
+      const sid = activeSessionIdRef.current;
+      if (sid) terminalRegistry.focus(sid);
+    });
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast(msg);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3000);
+  }, []);
 
   const runProxyCheck = useCallback(async (override?: ProxyConfig) => {
     if (!isTauriRuntime()) return;
     setCheckingProxy(true);
     try {
-      const res = await fleetApi.checkProxy(override ?? null);
+      const res = await fleetApi.checkProxy(
+        override ? { ...override, enabled: true } : null
+      );
       setProxyCheck(res);
     } catch (err) {
       setProxyCheck({
         ok: false,
-        proxy_enabled: override?.enabled ?? true,
+        proxy_enabled: true,
         ip: null,
         city: null,
         region: null,
@@ -101,12 +140,19 @@ export default function App() {
     terminalRegistry.setTheme(theme);
   }, [theme]);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
-    }, 3200);
-  }, []);
+  // Escape closes Peek Quick Look Sheet
+  useEffect(() => {
+    if (!peekData) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPeekData(null);
+        refocusActiveTerminal();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [peekData, refocusActiveTerminal]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -125,7 +171,7 @@ export default function App() {
         setPlatform(boot.platform);
         terminalRegistry.setAppearance(boot.config.font_size, boot.config.font_family);
         if (boot.config.proxy?.auto_check_on_startup) {
-          void runProxyCheck(boot.config.proxy);
+          void runProxyCheck({ ...boot.config.proxy, enabled: true });
         }
         if (boot.sessions.length > 0) {
           setActiveSessionId(boot.sessions[0].id);
@@ -146,12 +192,26 @@ export default function App() {
         });
         const u3 = await fleetApi.onSessionRemoved((sid) => {
           terminalRegistry.dispose(sid);
-          setSessions((prev) => prev.filter((s) => s.id !== sid));
+          setSessions((prev) => {
+            const idx = prev.findIndex((s) => s.id === sid);
+            const next = prev.filter((s) => s.id !== sid);
+            setActiveSessionId((curr) => {
+              if (curr !== sid) return curr;
+              if (next.length === 0) return null;
+              const neighborIdx = Math.min(Math.max(idx, 0), next.length - 1);
+              return next[neighborIdx].id;
+            });
+            return next;
+          });
           setSlotIds((prev) => prev.filter((id) => id !== sid));
-          setActiveSessionId((prev) => (prev === sid ? null : prev));
+          setSearchSessionId((prev) => (prev === sid ? null : prev));
         });
         const u4 = await fleetApi.onMessage((msg) => {
           setMessages((prev) => [...prev.slice(-499), msg]);
+          // Auto-clear unread if message arrived for the currently focused active pane
+          if (msg.to_id === activeSessionIdRef.current) {
+            fleetApi.markSessionRead(msg.to_id).catch(() => {});
+          }
         });
         unlisteners.push(u1, u2, u3, u4);
       } catch (err) {
@@ -163,7 +223,7 @@ export default function App() {
       mounted = false;
       for (const fn of unlisteners) fn();
     };
-  }, [showToast]);
+  }, [showToast, runProxyCheck]);
 
   useEffect(() => {
     if (sessions.length === 0) {
@@ -205,15 +265,28 @@ export default function App() {
 
   const selectSession = useCallback(
     (id: string) => {
+      if (!sessions.some((s) => s.id === id)) {
+        showToast('该会话已关闭');
+        return;
+      }
       setActiveSessionId(id);
       if (layout === 'overview') {
         setLayout('focus');
-      } else if (layout !== 'focus' && !slotIds.includes(id)) {
-        setSlotIds((prev) => [id, ...prev.filter((x) => x !== id)].slice(0, 4));
+      } else if (layout !== 'focus' && !visibleSessionIds.includes(id)) {
+        // Replace the currently focused slot in-place to preserve spatial memory
+        setSlotIds((prev) => {
+          const base = visibleSessionIds.length > 0 ? [...visibleSessionIds] : [...prev];
+          const replaceIdx = activeSessionId ? base.indexOf(activeSessionId) : 0;
+          const idx = replaceIdx >= 0 ? replaceIdx : 0;
+          const next = base.filter((x) => x !== id);
+          next.splice(Math.min(idx, next.length), 0, id);
+          return next.slice(0, 4);
+        });
       }
       fleetApi.markSessionRead(id).catch(() => {});
+      requestAnimationFrame(() => terminalRegistry.focus(id));
     },
-    [layout, slotIds]
+    [sessions, layout, visibleSessionIds, activeSessionId, showToast]
   );
 
   const pinToSplit = useCallback(
@@ -233,8 +306,30 @@ export default function App() {
         setLayout('split2');
       }
       fleetApi.markSessionRead(id).catch(() => {});
+      requestAnimationFrame(() => terminalRegistry.focus(id));
     },
     [activeSessionId, layout]
+  );
+
+  const setSlotSession = useCallback(
+    (slotIdx: number, newId: string) => {
+      setSlotIds((prev) => {
+        const base = visibleSessionIds.length > 0 ? [...visibleSessionIds] : [...prev];
+        while (base.length <= slotIdx) base.push(newId);
+        const existingIdx = base.indexOf(newId);
+        if (existingIdx !== -1 && existingIdx !== slotIdx) {
+          // Swap cleanly instead of creating duplicates
+          const displaced = base[slotIdx];
+          base[slotIdx] = newId;
+          base[existingIdx] = displaced;
+        } else {
+          base[slotIdx] = newId;
+        }
+        return base.slice(0, 4);
+      });
+      setActiveSessionId(newId);
+    },
+    [visibleSessionIds]
   );
 
   const spawnSingle = useCallback(
@@ -247,6 +342,7 @@ export default function App() {
         setActiveSessionId(created.id);
         setSlotIds((prev) => [created.id, ...prev.filter((x) => x !== created.id)].slice(0, 4));
         if (layout === 'overview') setLayout('focus');
+        requestAnimationFrame(() => terminalRegistry.focus(created.id));
       } catch (err) {
         showToast(`启动失败: ${String(err)}`);
       }
@@ -311,9 +407,33 @@ export default function App() {
     ) => {
       try {
         await fleetApi.promoteSessionToAgent(sessionId, payload);
-        terminalRegistry.focus(sessionId);
+        requestAnimationFrame(() => terminalRegistry.focus(sessionId));
       } catch (err) {
         showToast(`转换 Agent 失败: ${String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const resetSessionToShell = useCallback(
+    async (sessionId: string) => {
+      try {
+        await fleetApi.resetSessionToShell(sessionId);
+        showToast('已重置会话标签为 Shell');
+        requestAnimationFrame(() => terminalRegistry.focus(sessionId));
+      } catch (err) {
+        showToast(`重置失败: ${String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const dismissAttention = useCallback(
+    async (sessionId: string) => {
+      try {
+        await fleetApi.dismissAttention(sessionId);
+      } catch (err) {
+        showToast(`操作失败: ${String(err)}`);
       }
     },
     [showToast]
@@ -362,19 +482,64 @@ export default function App() {
     [showToast]
   );
 
+  const closeExitedSessions = useCallback(async () => {
+    const exited = sessions.filter((s) => s.status === 'exited');
+    for (const s of exited) {
+      await fleetApi.closeSession(s.id).catch(() => {});
+    }
+    if (exited.length > 0) {
+      showToast(`已清理 ${exited.length} 个已退出会话`);
+    }
+  }, [sessions, showToast]);
+
   const relaunchSession = useCallback(
-    async (id: string) => {
+    async (id: string, useProxy?: boolean) => {
       try {
-        const restarted = await fleetApi.relaunchSession(id);
+        const restarted = await fleetApi.relaunchSession(id, useProxy ?? null);
+        // Optimistically upsert restarted session to prevent activeSessionId snapping to sessions[0]
+        setSessions((prev) => [
+          ...prev.filter((s) => s.id !== id && s.id !== restarted.id),
+          restarted,
+        ]);
         setActiveSessionId(restarted.id);
-        setSlotIds((prev) =>
-          [restarted.id, ...prev.filter((x) => x !== id && x !== restarted.id)].slice(0, 4)
-        );
+        setSlotIds((prev) => {
+          const idx = prev.indexOf(id);
+          if (idx !== -1) {
+            const next = [...prev];
+            next[idx] = restarted.id;
+            return next;
+          }
+          return [restarted.id, ...prev.filter((x) => x !== restarted.id)].slice(0, 4);
+        });
+        requestAnimationFrame(() => terminalRegistry.focus(restarted.id));
       } catch (err) {
         showToast(`重启失败: ${String(err)}`);
       }
     },
     [showToast]
+  );
+
+  const toggleSessionProxy = useCallback(
+    async (session: SessionInfo) => {
+      const next = !session.proxy_enabled;
+      if (session.kind === 'shell') {
+        try {
+          await fleetApi.toggleShellProxy(session.id, next);
+          showToast(
+            next
+              ? `已在 @${session.name} 启用代理 (${config.proxy.http_proxy})`
+              : `已在 @${session.name} 关闭代理（直连）`
+          );
+          requestAnimationFrame(() => terminalRegistry.focus(session.id));
+        } catch (err) {
+          showToast(`切换代理失败: ${String(err)}`);
+        }
+      } else {
+        await relaunchSession(session.id, next);
+        showToast(next ? `已携带代理重启 @${session.name}` : `已改为直连重启 @${session.name}`);
+      }
+    },
+    [config.proxy.http_proxy, relaunchSession, showToast]
   );
 
   const renameSession = useCallback(
@@ -390,6 +555,8 @@ export default function App() {
 
   const sendMessage = useCallback(
     async (payload: {
+      fromId?: string;
+      fromName?: string;
       target: string;
       content: string;
       mode: DeliveryMode;
@@ -397,8 +564,8 @@ export default function App() {
     }) => {
       try {
         const resp = await fleetApi.sendAgentMessage({
-          from_id: 'human',
-          from_name: 'You',
+          from_id: payload.fromId ?? 'human',
+          from_name: payload.fromName ?? 'You',
           target: payload.target,
           content: payload.content,
           mode: payload.mode,
@@ -451,30 +618,59 @@ export default function App() {
     selectSession(next.id);
   }, [attentionSessions, activeSessionId, selectSession, showToast]);
 
+  const isMac = platform === 'macos';
+
   useShortcuts(
     useMemo(
       () => ({
+        isMac,
         onCommandPalette: () => setPaletteOpen((v) => !v),
         onJumpAttention: jumpAttention,
         onToggleOverview: () =>
           setLayout((prev) => (prev === 'overview' ? 'focus' : 'overview')),
         onToggleComms: () => setCommsOpen((v) => !v),
+        onToggleSidebar: () => setSidebarOpen((v) => !v),
+        onToggleSearch: () => {
+          if (!activeSessionId) return;
+          setSearchSessionId((prev) => (prev === activeSessionId ? null : activeSessionId));
+        },
         onNewSession: () => setLauncherState({ open: true, tab: 'single' }),
-        onNewShell: () => void quickNewShell(),
+        onNewShell: (useProxy) => void quickNewShell(useProxy),
+        onCloseActive: () => {
+          if (!activeSessionId) return;
+          const active = sessions.find((s) => s.id === activeSessionId);
+          if (!active) return;
+          if (active.status === 'exited') {
+            void closeSession(active.id);
+          } else {
+            showToast(`@${active.name} 仍在运行中，请点击标题栏 × 两次确认关闭`);
+          }
+        },
         onToggleSplit: () =>
           setLayout((prev) => (prev === 'split2' ? 'focus' : 'split2')),
         onJumpIndex: (idx) => {
           if (sessions[idx]) selectSession(sessions[idx].id);
         },
       }),
-      [jumpAttention, quickNewShell, sessions, selectSession]
+      [
+        isMac,
+        jumpAttention,
+        activeSessionId,
+        quickNewShell,
+        sessions,
+        closeSession,
+        selectSession,
+        showToast,
+      ]
     )
   );
 
+  const displayedPeek = peekData ?? lastPeekRef.current;
+
   return (
     <div
-      className="h-screen w-screen flex flex-col overflow-hidden"
-      style={{ background: 'var(--hig-canvas)', color: 'var(--hig-label-primary)' }}
+      className="hig-ambient-canvas h-screen w-screen flex flex-col overflow-hidden"
+      style={{ color: 'var(--hig-label-primary)' }}
     >
       {/* Unified macOS Liquid Glass Toolbar */}
       <TopBar
@@ -482,67 +678,73 @@ export default function App() {
         attentionSessions={attentionSessions}
         unreadMessages={unreadMessages}
         layout={layout}
+        sidebarOpen={sidebarOpen}
         commsOpen={commsOpen}
         theme={theme}
         proxy={config.proxy}
         proxyCheck={proxyCheck}
         checkingProxy={checkingProxy}
-        isMac={platform === 'macos'}
+        isMac={isMac}
         onChangeLayout={setLayout}
         onJumpAttention={jumpAttention}
         onOpenPalette={() => setPaletteOpen(true)}
         onOpenLauncher={(tab) => setLauncherState({ open: true, tab })}
         onQuickNewShell={(useProxy) => void quickNewShell(useProxy)}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onToggleComms={() => setCommsOpen((v) => !v)}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onSelectSession={selectSession}
       />
 
-      {/* Apple HIG Inset Floating Three-Column Workspace */}
-      <div className="flex-1 min-h-0 flex gap-2.5 px-2.5 pb-2.5 overflow-hidden">
+      {/* Apple HIG Floating Three-Column Workspace (Smooth Sidebars, Zero Phantom Gaps!) */}
+      <div className="flex-1 min-h-0 flex px-2.5 pb-2.5 overflow-hidden">
         <Sidebar
+          open={sidebarOpen}
           sessions={sessions}
           activeSessionId={activeSessionId}
           visibleSessionIds={visibleSessionIds}
           presets={config.presets}
+          proxy={config.proxy}
           availableClis={availableClis}
           onSelectSession={selectSession}
           onPinToSplit={pinToSplit}
           onCloseSession={closeSession}
-          onRelaunchSession={relaunchSession}
+          onCloseExitedSessions={() => void closeExitedSessions()}
+          onRelaunchSession={(id) => void relaunchSession(id)}
           onRenameSession={renameSession}
-          onQuickLaunchPreset={quickLaunchPreset}
+          onDismissAttention={(id) => void dismissAttention(id)}
+          onQuickLaunchPreset={(preset, useProxy) => void quickLaunchPreset(preset, useProxy)}
           onOpenLauncher={(tab) => setLauncherState({ open: true, tab })}
+          onRefocusTerminal={refocusActiveTerminal}
         />
 
         <Stage
           sessions={sessions}
           layout={layout}
           activeSessionId={activeSessionId}
+          searchSessionId={searchSessionId}
           slotIds={slotIds}
           presets={config.presets}
           fleets={config.fleets}
+          proxy={config.proxy}
           onFocusSession={(id) => {
             setActiveSessionId(id);
             fleetApi.markSessionRead(id).catch(() => {});
           }}
-          onSetSlotSession={(slotIdx, newId) => {
-            setSlotIds((prev) => {
-              const next = [...prev];
-              while (next.length <= slotIdx) next.push(newId);
-              next[slotIdx] = newId;
-              return next;
-            });
-            setActiveSessionId(newId);
-          }}
+          onCloseSearch={() => setSearchSessionId(null)}
+          onSetSlotSession={setSlotSession}
+          onPinToSplit={pinToSplit}
           onPromoteSession={(sid, payload) => void promoteSession(sid, payload)}
+          onResetSessionToShell={(sid) => void resetSessionToShell(sid)}
+          onToggleSessionProxy={(s) => void toggleSessionProxy(s)}
+          onDismissAttention={(sid) => void dismissAttention(sid)}
           onCloseSession={closeSession}
-          onRelaunchSession={relaunchSession}
+          onRelaunchSession={(id, useProxy) => void relaunchSession(id, useProxy)}
           onQuickLaunchPreset={(preset, useProxy) => void quickLaunchPreset(preset, useProxy)}
           onLaunchFleet={(fleet, useProxy) => void launchFleet(fleet, undefined, useProxy)}
           onOpenLauncher={(tab) => setLauncherState({ open: true, tab })}
           onOpenQuickSend={(targetName) => {
-            setCommsTarget(targetName);
+            setCommsTarget((prev) => ({ name: targetName, seq: prev.seq + 1 }));
             setCommsOpen(true);
           }}
           onPeekSession={handlePeek}
@@ -550,7 +752,9 @@ export default function App() {
             setActiveSessionId(id);
             setLayout('focus');
             fleetApi.markSessionRead(id).catch(() => {});
+            requestAnimationFrame(() => terminalRegistry.focus(id));
           }}
+          onNotify={showToast}
         />
 
         <MessageDrawer
@@ -558,8 +762,12 @@ export default function App() {
           sessions={sessions}
           messages={messages}
           defaultTarget={commsTarget}
-          onClose={() => setCommsOpen(false)}
+          onClose={() => {
+            setCommsOpen(false);
+            refocusActiveTerminal();
+          }}
           onJumpSession={selectSession}
+          onNotify={showToast}
           onSend={sendMessage}
         />
       </div>
@@ -567,14 +775,19 @@ export default function App() {
       {/* Spotlight Command Palette */}
       <CommandPalette
         open={paletteOpen}
+        isMac={isMac}
         sessions={sessions}
         activeSessionId={activeSessionId}
         presets={config.presets}
         fleets={config.fleets}
-        onClose={() => setPaletteOpen(false)}
+        onClose={() => {
+          setPaletteOpen(false);
+          refocusActiveTerminal();
+        }}
         onSelectSession={selectSession}
-        onQuickLaunchPreset={(p) => void quickLaunchPreset(p, false)}
-        onQuickNewShell={() => void quickNewShell(false)}
+        onJumpAttention={jumpAttention}
+        onQuickLaunchPreset={(p, useProxy) => void quickLaunchPreset(p, useProxy)}
+        onQuickNewShell={(useProxy) => void quickNewShell(useProxy)}
         onPromoteActiveToPreset={(p) => {
           if (activeSessionId) {
             void promoteSession(activeSessionId, {
@@ -588,6 +801,14 @@ export default function App() {
         }}
         onLaunchFleet={(f) => void launchFleet(f)}
         onChangeLayout={setLayout}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToggleComms={() => setCommsOpen((v) => !v)}
+        onToggleSearch={() => {
+          if (activeSessionId) setSearchSessionId(activeSessionId);
+        }}
+        onOpenProxySettings={() => setLauncherState({ open: true, tab: 'proxy' })}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onCloseExited={() => void closeExitedSessions()}
       />
 
       {/* macOS Sheet Modal */}
@@ -598,7 +819,10 @@ export default function App() {
         availableClis={availableClis}
         proxyCheck={proxyCheck}
         checkingProxy={checkingProxy}
-        onClose={() => setLauncherState((prev) => ({ ...prev, open: false }))}
+        onClose={() => {
+          setLauncherState((prev) => ({ ...prev, open: false }));
+          refocusActiveTerminal();
+        }}
         onSpawnSingle={spawnSingle}
         onLaunchFleet={launchFleet}
         onSaveConfig={saveConfig}
@@ -606,29 +830,57 @@ export default function App() {
       />
 
       {/* Quick Look / Peek Sheet */}
-      {peekData && (
+      {peekPresence.mounted && displayedPeek && (
         <div
-          onClick={() => setPeekData(null)}
-          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-center justify-center p-4"
+          data-state={peekPresence.state}
+          onClick={() => {
+            setPeekData(null);
+            refocusActiveTerminal();
+          }}
+          className="hig-scrim fixed inset-0 z-50 flex items-center justify-center p-4"
         >
           <div
+            data-state={peekPresence.state}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-3xl max-h-[75vh] rounded-2xl hig-sheet flex flex-col overflow-hidden"
+            className="hig-modal-sheet w-full max-w-3xl max-h-[75vh] rounded-2xl hig-sheet flex flex-col overflow-hidden"
           >
             <div
-              className="h-11 px-4 flex items-center justify-between"
+              className="h-11 px-4 flex items-center justify-between gap-2"
               style={{ borderBottom: '1px solid var(--hig-hairline)' }}
             >
-              <span className="text-[12.5px] sf-mono" style={{ color: 'var(--hig-label-primary)' }}>
-                @{peekData.session_name} · 最近 {peekData.lines.length} 行输出 ({peekData.status})
-              </span>
-              <button
-                onClick={() => setPeekData(null)}
-                className="hig-capsule w-7 h-7 flex items-center justify-center cursor-pointer"
-                style={{ color: 'var(--hig-label-secondary)' }}
+              <span
+                className="text-[12.5px] sf-mono truncate"
+                style={{ color: 'var(--hig-label-primary)' }}
               >
-                <X className="w-3.5 h-3.5" />
-              </button>
+                @{displayedPeek.session_name} · 最近 {displayedPeek.lines.length} 行输出 (
+                {displayedPeek.status})
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={() => {
+                    navigator.clipboard
+                      ?.writeText(displayedPeek.lines.join('\n'))
+                      .catch(() => {});
+                    showToast('已复制纯文本输出');
+                  }}
+                  className="hig-capsule h-7 px-2.5 text-[11.5px] inline-flex items-center gap-1 cursor-pointer"
+                  style={{ color: 'var(--hig-label-primary)' }}
+                >
+                  <Copy className="w-3 h-3" />
+                  复制
+                </button>
+                <button
+                  onClick={() => {
+                    setPeekData(null);
+                    refocusActiveTerminal();
+                  }}
+                  title="关闭 (ESC)"
+                  className="hig-capsule w-7 h-7 flex items-center justify-center cursor-pointer"
+                  style={{ color: 'var(--hig-label-secondary)' }}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
             <pre
               className="flex-1 overflow-auto p-4 text-[12px] sf-mono leading-relaxed whitespace-pre-wrap break-words"
@@ -637,19 +889,24 @@ export default function App() {
                 color: 'var(--hig-label-primary)',
               }}
             >
-              {peekData.lines.join('\n') || '(暂无输出)'}
+              {displayedPeek.lines.join('\n') || '(暂无输出)'}
             </pre>
           </div>
         </div>
       )}
 
-      {/* macOS Floating Pill Notification */}
-      {toast && (
+      {/* Floating Apple Pill Toast */}
+      {toastPresence.mounted && lastToastRef.current && (
         <div
-          className="fixed bottom-5 right-5 z-50 px-4 py-2 rounded-full hig-sheet text-[12.5px] font-medium"
+          data-state={toastPresence.state}
+          className="hig-toast fixed bottom-5 right-5 z-50 px-4 py-2 rounded-full hig-sheet text-[12.5px] font-medium inline-flex items-center gap-2 pointer-events-none"
           style={{ color: 'var(--hig-label-primary)' }}
         >
-          {toast}
+          <span
+            className="w-2 h-2 rounded-full shrink-0"
+            style={{ background: 'var(--hig-blue)' }}
+          />
+          <span>{lastToastRef.current}</span>
         </div>
       )}
     </div>

@@ -1,5 +1,20 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { GitBranch, LayoutGrid, Plus, Rocket, Search, Terminal } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bell,
+  GitBranch,
+  Globe,
+  LayoutGrid,
+  MessageSquare,
+  Moon,
+  PanelLeft,
+  Plus,
+  Rocket,
+  Search,
+  Sparkles,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
+import { usePresence } from '../hooks/usePresence';
 import {
   AGENT_META,
   type AgentPreset,
@@ -10,17 +25,25 @@ import {
 
 interface CommandPaletteProps {
   open: boolean;
+  isMac: boolean;
   sessions: SessionInfo[];
   activeSessionId: string | null;
   presets: AgentPreset[];
   fleets: FleetTemplate[];
   onClose: () => void;
   onSelectSession: (id: string) => void;
-  onQuickLaunchPreset: (preset: AgentPreset) => void;
-  onQuickNewShell: () => void;
+  onJumpAttention: () => void;
+  onQuickLaunchPreset: (preset: AgentPreset, useProxy: boolean) => void;
+  onQuickNewShell: (useProxy: boolean) => void;
   onPromoteActiveToPreset: (preset: AgentPreset) => void;
   onLaunchFleet: (fleet: FleetTemplate) => void;
   onChangeLayout: (mode: LayoutMode) => void;
+  onToggleSidebar: () => void;
+  onToggleComms: () => void;
+  onToggleSearch: () => void;
+  onOpenProxySettings: () => void;
+  onToggleTheme: () => void;
+  onCloseExited: () => void;
 }
 
 interface PaletteItem {
@@ -29,44 +52,68 @@ interface PaletteItem {
   title: string;
   subtitle: string;
   badge?: string;
+  attention?: boolean;
   run: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
+  isMac,
   sessions,
   activeSessionId,
   presets,
   fleets,
   onClose,
   onSelectSession,
+  onJumpAttention,
   onQuickLaunchPreset,
   onQuickNewShell,
   onPromoteActiveToPreset,
   onLaunchFleet,
   onChangeLayout,
+  onToggleSidebar,
+  onToggleComms,
+  onToggleSearch,
+  onOpenProxySettings,
+  onToggleTheme,
+  onCloseExited,
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const keyboardNavRef = useRef(false);
+
+  const { mounted, state } = usePresence(open, 200);
 
   useEffect(() => {
     if (open) {
       setQuery('');
       setSelectedIdx(0);
+      requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [open]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const list: PaletteItem[] = [];
 
-    for (const s of sessions) {
+    // Prioritize needs_attention sessions at top
+    const sortedSessions = [...sessions].sort((a, b) => {
+      const aAtt = a.status === 'needs_attention' || a.unread_count > 0 ? 1 : 0;
+      const bAtt = b.status === 'needs_attention' || b.unread_count > 0 ? 1 : 0;
+      return bAtt - aAtt;
+    });
+
+    for (const s of sortedSessions) {
       const meta = AGENT_META[s.kind];
+      const isAtt = s.status === 'needs_attention' || s.unread_count > 0;
       list.push({
         id: `session:${s.id}`,
-        group: '活跃会话',
+        group: isAtt ? '待处理会话' : '活跃会话',
         title: `@${s.name}${s.role ? ` · ${s.role}` : ''}`,
         subtitle: `${s.workspace} · ${s.git_branch ? `${s.git_branch} · ` : ''}${s.cwd}`,
-        badge: meta.short,
+        badge: isAtt ? '待处理' : meta.short,
+        attention: isAtt,
         run: () => onSelectSession(s.id),
       });
     }
@@ -79,7 +126,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             id: `promote:${p.id}`,
             group: '原地升级当前终端',
             title: `将 @${active.name} 转为 ${p.label}`,
-            subtitle: `在当前终端目录直接启动 ${p.command}（保留代理与通信桥）`,
+            subtitle: `在当前终端目录直接启动 ${p.command}（保留当前环境与通信桥）`,
             badge: AGENT_META[p.kind].short,
             run: () => onPromoteActiveToPreset(p),
           });
@@ -87,14 +134,24 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       }
     }
 
-    list.push({
-      id: 'preset:quick-shell',
-      group: '快速新建',
-      title: '打开普通终端 (Shell)',
-      subtitle: '自带代理与 fleet CLI，之后可随时一键转为任意 Agent',
-      badge: '⌘T',
-      run: () => onQuickNewShell(),
-    });
+    list.push(
+      {
+        id: 'shell:direct',
+        group: '快速新建',
+        title: '打开普通终端（直连）',
+        subtitle: '不带代理，内置 fleet CLI，随时可原地转为任意 Agent',
+        badge: isMac ? '⌘T' : '⌃⇧T',
+        run: () => onQuickNewShell(false),
+      },
+      {
+        id: 'shell:proxy',
+        group: '快速新建',
+        title: '打开普通终端（携带代理）',
+        subtitle: '自动注入已配置的 HTTP / SOCKS5 代理环境变量',
+        badge: isMac ? '⌘⇧T' : 'PROXY',
+        run: () => onQuickNewShell(true),
+      }
+    );
 
     for (const f of fleets) {
       list.push({
@@ -111,20 +168,68 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       list.push({
         id: `preset:${p.id}`,
         group: '快速新建',
-        title: `新建 ${p.label}`,
+        title: `新建 ${p.label}（直连）`,
         subtitle: `${p.command} ${p.args.join(' ')}`.trim(),
         badge: AGENT_META[p.kind].short,
-        run: () => onQuickLaunchPreset(p),
+        run: () => onQuickLaunchPreset(p, false),
       });
     }
 
     list.push(
       {
+        id: 'action:attention',
+        group: '快捷操作',
+        title: '跳到下一个待处理会话',
+        subtitle: '快速定位等待审批或有新消息的 Agent',
+        badge: isMac ? '⌘J' : '⌃⇧J',
+        run: () => onJumpAttention(),
+      },
+      {
+        id: 'action:search',
+        group: '快捷操作',
+        title: '在当前终端历史中查找',
+        subtitle: '搜索当前终端的 10,000 行输出缓冲',
+        badge: isMac ? '⌘F' : '⌃⇧F',
+        run: () => onToggleSearch(),
+      },
+      {
+        id: 'action:sidebar',
+        group: '快捷操作',
+        title: '展开 / 收起左侧会话栏',
+        subtitle: '在分屏或四屏模式下释放更多终端宽度',
+        badge: isMac ? '⌘B' : 'UI',
+        run: () => onToggleSidebar(),
+      },
+      {
+        id: 'action:comms',
+        group: '快捷操作',
+        title: '打开 / 收起跨 Agent 消息总线',
+        subtitle: '查看消息记录或直接向任意会话派发指令',
+        badge: isMac ? '⌘⇧M' : '⌃⇧M',
+        run: () => onToggleComms(),
+      },
+      {
+        id: 'action:proxy',
+        group: '快捷操作',
+        title: '打开网络代理配置与出口检测 (proxycheck)',
+        subtitle: '编辑代理端口并检测公网出口 IP 与延迟',
+        badge: 'PROXY',
+        run: () => onOpenProxySettings(),
+      },
+      {
+        id: 'action:theme',
+        group: '快捷操作',
+        title: '切换深色 / 浅色外观',
+        subtitle: '同步切换界面与终端主题',
+        badge: 'THEME',
+        run: () => onToggleTheme(),
+      },
+      {
         id: 'layout:overview',
         group: '视图',
         title: '全局总览网格 (Overview)',
         subtitle: '一眼查看所有 7+ 会话状态与动态',
-        badge: 'VIEW',
+        badge: isMac ? '⌘G' : '⌃⇧G',
         run: () => onChangeLayout('overview'),
       },
       {
@@ -132,7 +237,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         group: '视图',
         title: '双屏并排 (Split 2x)',
         subtitle: '并排对比两个 Agent 终端',
-        badge: 'VIEW',
+        badge: isMac ? '⌘\\' : '⌃\\',
         run: () => onChangeLayout('split2'),
       },
       {
@@ -153,6 +258,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       }
     );
 
+    if (sessions.some((s) => s.status === 'exited')) {
+      list.push({
+        id: 'action:clean-exited',
+        group: '快捷操作',
+        title: '清理全部已退出会话',
+        subtitle: '一键移除状态为已退出的终端窗口',
+        badge: 'CLEAN',
+        run: () => onCloseExited(),
+      });
+    }
+
     const q = query.trim().toLowerCase();
     if (!q) return list;
     return list.filter(
@@ -168,19 +284,35 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     fleets,
     presets,
     query,
+    isMac,
     onSelectSession,
+    onJumpAttention,
     onLaunchFleet,
     onQuickLaunchPreset,
     onQuickNewShell,
     onPromoteActiveToPreset,
     onChangeLayout,
+    onToggleSidebar,
+    onToggleComms,
+    onToggleSearch,
+    onOpenProxySettings,
+    onToggleTheme,
+    onCloseExited,
   ]);
 
   useEffect(() => {
     setSelectedIdx(0);
   }, [query]);
 
-  if (!open) return null;
+  // Smoothly scroll highlighted item into view during keyboard navigation
+  useEffect(() => {
+    const el = itemRefs.current[selectedIdx];
+    if (el && keyboardNavRef.current) {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [selectedIdx]);
+
+  if (!mounted) return null;
 
   const execute = (item?: PaletteItem) => {
     if (!item) return;
@@ -190,13 +322,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   return (
     <div
+      data-state={state}
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-start justify-center pt-[13vh] px-4"
+      onMouseMove={() => {
+        keyboardNavRef.current = false;
+      }}
+      className="hig-scrim fixed inset-0 z-50 flex items-start justify-center pt-[13vh] px-4"
     >
-      {/* macOS Spotlight-style Floating Liquid Glass Sheet */}
       <div
+        data-state={state}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[600px] rounded-2xl hig-sheet overflow-hidden"
+        className="hig-spotlight w-full max-w-[600px] rounded-2xl hig-sheet overflow-hidden"
       >
         <div
           className="h-14 px-4 flex items-center gap-3"
@@ -204,25 +340,27 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         >
           <Search className="w-4 h-4 shrink-0" style={{ color: 'var(--hig-blue)' }} />
           <input
-            autoFocus
+            ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') onClose();
-              if (e.key === 'ArrowDown') {
+              if (e.key === 'Escape') {
                 e.preventDefault();
+                onClose();
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                keyboardNavRef.current = true;
                 setSelectedIdx((i) => Math.min(i + 1, Math.max(0, items.length - 1)));
-              }
-              if (e.key === 'ArrowUp') {
+              } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
+                keyboardNavRef.current = true;
                 setSelectedIdx((i) => Math.max(i - 1, 0));
-              }
-              if (e.key === 'Enter') {
+              } else if (e.key === 'Enter') {
                 e.preventDefault();
                 execute(items[selectedIdx]);
               }
             }}
-            placeholder="Spotlight 搜索会话名、Git 分支、角色、编队或操作…"
+            placeholder="Spotlight 搜索会话、分支、角色、编队或操作…"
             className="flex-1 bg-transparent text-[15px] outline-none tracking-[-0.01em]"
             style={{ color: 'var(--hig-label-primary)' }}
           />
@@ -243,16 +381,36 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               return (
                 <button
                   key={item.id}
-                  onMouseEnter={() => setSelectedIdx(idx)}
+                  ref={(node) => {
+                    itemRefs.current[idx] = node;
+                  }}
+                  onMouseEnter={() => {
+                    if (!keyboardNavRef.current) setSelectedIdx(idx);
+                  }}
                   onClick={() => execute(item)}
-                  className="w-full px-3 py-2 rounded-xl text-left flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                  className="w-full px-3 py-2 rounded-xl text-left flex items-center justify-between gap-3 transition-colors duration-100 cursor-pointer"
                   style={{
                     background: active ? 'var(--hig-blue)' : 'transparent',
                     color: active ? '#ffffff' : 'var(--hig-label-primary)',
                   }}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    {item.id.startsWith('fleet:') ? (
+                    {item.attention ? (
+                      <Bell
+                        className="w-3.5 h-3.5 shrink-0"
+                        style={{ color: active ? '#ffffff' : 'var(--hig-orange)' }}
+                      />
+                    ) : item.id.startsWith('promote:') ? (
+                      <Sparkles
+                        className="w-3.5 h-3.5 shrink-0"
+                        style={{ color: active ? '#ffffff' : 'var(--hig-blue)' }}
+                      />
+                    ) : item.id === 'shell:proxy' || item.id === 'action:proxy' ? (
+                      <Globe
+                        className="w-3.5 h-3.5 shrink-0"
+                        style={{ color: active ? '#ffffff' : 'var(--hig-green)' }}
+                      />
+                    ) : item.id.startsWith('fleet:') ? (
                       <Rocket
                         className="w-3.5 h-3.5 shrink-0"
                         style={{ color: active ? '#ffffff' : 'var(--hig-orange)' }}
@@ -267,12 +425,33 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                         className="w-3.5 h-3.5 shrink-0"
                         style={{ color: active ? '#ffffff' : 'var(--hig-blue)' }}
                       />
+                    ) : item.id === 'action:sidebar' ? (
+                      <PanelLeft
+                        className="w-3.5 h-3.5 shrink-0"
+                        style={{ color: active ? '#ffffff' : 'var(--hig-label-secondary)' }}
+                      />
+                    ) : item.id === 'action:comms' ? (
+                      <MessageSquare
+                        className="w-3.5 h-3.5 shrink-0"
+                        style={{ color: active ? '#ffffff' : 'var(--hig-blue)' }}
+                      />
+                    ) : item.id === 'action:theme' ? (
+                      <Moon
+                        className="w-3.5 h-3.5 shrink-0"
+                        style={{ color: active ? '#ffffff' : 'var(--hig-label-secondary)' }}
+                      />
+                    ) : item.id === 'action:clean-exited' ? (
+                      <Trash2
+                        className="w-3.5 h-3.5 shrink-0"
+                        style={{ color: active ? '#ffffff' : 'var(--hig-red)' }}
+                      />
                     ) : (
                       <Terminal
                         className="w-3.5 h-3.5 shrink-0"
                         style={{ color: active ? '#ffffff' : 'var(--hig-label-secondary)' }}
                       />
                     )}
+
                     <div className="min-w-0">
                       <div className="text-[12.5px] font-medium truncate">{item.title}</div>
                       <div
@@ -301,8 +480,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                       <span
                         className="px-1.5 py-0.5 rounded-md sf-mono text-[10px]"
                         style={{
-                          background: active ? 'rgba(255,255,255,0.2)' : 'var(--hig-glass-pill)',
-                          color: active ? '#ffffff' : 'var(--hig-label-secondary)',
+                          background: active
+                            ? 'rgba(255,255,255,0.22)'
+                            : item.attention
+                            ? 'var(--hig-orange-soft)'
+                            : 'var(--hig-glass-pill)',
+                          color: active
+                            ? '#ffffff'
+                            : item.attention
+                            ? 'var(--hig-orange)'
+                            : 'var(--hig-label-secondary)',
                         }}
                       >
                         {item.badge}

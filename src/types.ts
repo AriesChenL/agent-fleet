@@ -169,7 +169,7 @@ export interface PtyDataEvent {
   data_b64: string;
 }
 
-/* Apple HIG System Semantic Accents per CLI family */
+/* Apple HIG Theme-Aware System Semantic Accents per CLI family */
 export const AGENT_META: Record<
   AgentKind,
   { label: string; short: string; hex: string; tint: string }
@@ -177,37 +177,37 @@ export const AGENT_META: Record<
   claude: {
     label: 'Claude Code',
     short: 'CLD',
-    hex: '#FF9F0A',
-    tint: 'rgba(255, 159, 10, 0.14)',
+    hex: 'var(--hig-agent-claude)',
+    tint: 'var(--hig-agent-claude-tint)',
   },
   codex: {
     label: 'Codex',
     short: 'CDX',
-    hex: '#30D158',
-    tint: 'rgba(48, 209, 88, 0.14)',
+    hex: 'var(--hig-agent-codex)',
+    tint: 'var(--hig-agent-codex-tint)',
   },
   agy: {
     label: 'Agy',
     short: 'AGY',
-    hex: '#64D2FF',
-    tint: 'rgba(100, 210, 255, 0.15)',
+    hex: 'var(--hig-agent-agy)',
+    tint: 'var(--hig-agent-agy-tint)',
   },
   gemini: {
     label: 'Gemini CLI',
     short: 'GEM',
-    hex: '#5E5CE6',
-    tint: 'rgba(94, 92, 230, 0.16)',
+    hex: 'var(--hig-agent-gemini)',
+    tint: 'var(--hig-agent-gemini-tint)',
   },
   shell: {
     label: 'Shell',
     short: 'SH',
-    hex: '#8E8E93',
-    tint: 'rgba(142, 142, 147, 0.15)',
+    hex: 'var(--hig-agent-shell)',
+    tint: 'var(--hig-agent-shell-tint)',
   },
   custom: {
     label: 'Custom',
     short: 'CLI',
-    hex: '#BF5AF2',
-    tint: 'rgba(191, 90, 242, 0.15)',
+    hex: 'var(--hig-agent-custom)',
+    tint: 'var(--hig-agent-custom-tint)',
   },
 };

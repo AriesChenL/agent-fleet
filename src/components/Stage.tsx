@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
+  Columns2,
   Eye,
   GitBranch,
   Globe,
@@ -17,19 +18,26 @@ import {
   type AgentPreset,
   type FleetTemplate,
   type LayoutMode,
+  type ProxyConfig,
   type SessionInfo,
+  type SessionStatus,
 } from '../types';
+import { HigSegmentedControl } from './HigControls';
 import { TerminalPane } from './TerminalPane';
 
 interface StageProps {
   sessions: SessionInfo[];
   layout: LayoutMode;
   activeSessionId: string | null;
+  searchSessionId: string | null;
   slotIds: string[];
   presets: AgentPreset[];
   fleets: FleetTemplate[];
+  proxy: ProxyConfig;
   onFocusSession: (id: string) => void;
+  onCloseSearch: () => void;
   onSetSlotSession: (slotIndex: number, sessionId: string) => void;
+  onPinToSplit: (id: string) => void;
   onPromoteSession: (
     sessionId: string,
     payload: {
@@ -40,26 +48,54 @@ interface StageProps {
       injectComms: boolean;
     }
   ) => void;
+  onResetSessionToShell: (sessionId: string) => void;
+  onToggleSessionProxy: (session: SessionInfo) => void;
+  onDismissAttention: (sessionId: string) => void;
   onCloseSession: (id: string) => void;
-  onRelaunchSession: (id: string) => void;
+  onRelaunchSession: (id: string, useProxy?: boolean) => void;
   onQuickLaunchPreset: (preset: AgentPreset, useProxy: boolean) => void;
   onLaunchFleet: (fleet: FleetTemplate, useProxy: boolean) => void;
   onOpenLauncher: (tab: 'single' | 'fleet' | 'proxy' | 'presets') => void;
   onOpenQuickSend: (targetName: string) => void;
   onPeekSession: (session: SessionInfo) => void;
   onEnterFocus: (id: string) => void;
+  onNotify: (msg: string) => void;
+}
+
+type OverviewFilter = 'all' | 'attention' | 'running' | 'idle' | 'exited';
+
+function statusMeta(status: SessionStatus) {
+  switch (status) {
+    case 'running':
+      return { label: '运行中', color: 'var(--hig-blue)', dotClass: 'hig-dot-running' };
+    case 'needs_attention':
+      return { label: '待确认', color: 'var(--hig-orange)', dotClass: 'hig-dot-attention' };
+    case 'idle':
+      return { label: '空闲', color: 'var(--hig-green)', dotClass: '' };
+    case 'starting':
+      return { label: '启动中', color: 'var(--hig-gray)', dotClass: '' };
+    case 'exited':
+      return { label: '已退出', color: 'var(--hig-red)', dotClass: '' };
+  }
 }
 
 export const Stage: React.FC<StageProps> = ({
   sessions,
   layout,
   activeSessionId,
+  searchSessionId,
   slotIds,
   presets,
   fleets,
+  proxy,
   onFocusSession,
+  onCloseSearch,
   onSetSlotSession,
+  onPinToSplit,
   onPromoteSession,
+  onResetSessionToShell,
+  onToggleSessionProxy,
+  onDismissAttention,
   onCloseSession,
   onRelaunchSession,
   onQuickLaunchPreset,
@@ -68,15 +104,43 @@ export const Stage: React.FC<StageProps> = ({
   onOpenQuickSend,
   onPeekSession,
   onEnterFocus,
+  onNotify,
 }) => {
-  const [welcomeProxy, setWelcomeProxy] = useState(false);
+  const [welcomeProxyMode, setWelcomeProxyMode] = useState<'direct' | 'proxy'>('direct');
+  const [overviewFilter, setOverviewFilter] = useState<OverviewFilter>('all');
+  const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null);
 
-  // Empty State: Clean Apple HIG Welcome Canvas
+  useEffect(() => {
+    if (!confirmCloseId) return;
+    const t = window.setTimeout(() => setConfirmCloseId(null), 3000);
+    return () => window.clearTimeout(t);
+  }, [confirmCloseId]);
+
+  const sortedOverview = useMemo(() => {
+    const matches = sessions.filter((s) => {
+      if (overviewFilter === 'attention') {
+        return s.status === 'needs_attention' || s.unread_count > 0;
+      }
+      if (overviewFilter === 'running') return s.status === 'running' || s.status === 'starting';
+      if (overviewFilter === 'idle') return s.status === 'idle';
+      if (overviewFilter === 'exited') return s.status === 'exited';
+      return true;
+    });
+    // Float attention sessions to top so critical blockers are immediately visible
+    return [...matches].sort((a, b) => {
+      const aAtt = a.status === 'needs_attention' || a.unread_count > 0 ? 1 : 0;
+      const bAtt = b.status === 'needs_attention' || b.unread_count > 0 ? 1 : 0;
+      return bAtt - aAtt;
+    });
+  }, [sessions, overviewFilter]);
+
+  const welcomeProxy = welcomeProxyMode === 'proxy';
+
+  // Empty State: Apple HIG Welcome Canvas
   if (sessions.length === 0) {
     return (
       <main className="flex-1 min-w-0 rounded-2xl overflow-y-auto px-8 py-10 flex flex-col justify-center hig-glass">
         <div className="max-w-3xl mx-auto w-full space-y-9">
-          {/* Hero Typography (SF Pro Display proportions, generous whitespace) */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div
@@ -90,37 +154,24 @@ export const Stage: React.FC<StageProps> = ({
                 原生 CLI · 完整子代理 Harness · 跨会话消息互通
               </div>
 
-              {/* Explicit Launch-Time Proxy Segmented Control */}
-              <div
-                className="inline-flex items-center rounded-full p-0.5 text-[11.5px]"
-                style={{
-                  background: 'var(--hig-glass-pill)',
-                  border: '1px solid var(--hig-hairline)',
-                }}
-              >
-                <button
-                  onClick={() => setWelcomeProxy(false)}
-                  className="px-3 py-1 rounded-full font-medium transition-all cursor-pointer"
-                  style={{
-                    background: !welcomeProxy ? 'var(--hig-surface-elevated)' : 'transparent',
-                    color: !welcomeProxy ? 'var(--hig-label-primary)' : 'var(--hig-label-secondary)',
-                  }}
-                >
-                  直连启动
-                </button>
-                <button
-                  onClick={() => setWelcomeProxy(true)}
-                  className="px-3 py-1 rounded-full font-medium inline-flex items-center gap-1 transition-all cursor-pointer"
-                  style={{
-                    background: welcomeProxy ? 'var(--hig-green-soft)' : 'transparent',
-                    color: welcomeProxy ? 'var(--hig-green)' : 'var(--hig-label-secondary)',
-                  }}
-                >
-                  <Globe className="w-3 h-3" />
-                  携带代理
-                </button>
-              </div>
+              <HigSegmentedControl<'direct' | 'proxy'>
+                size="sm"
+                value={welcomeProxyMode}
+                onChange={setWelcomeProxyMode}
+                options={[
+                  { value: 'direct', label: '直连启动' },
+                  {
+                    value: 'proxy',
+                    label: '携带代理',
+                    icon: <Globe className="w-3 h-3" />,
+                    activeTint: 'var(--hig-green-soft)',
+                    activeColor: 'var(--hig-green)',
+                    title: `将携带代理 ${proxy.http_proxy || ''}`,
+                  },
+                ]}
+              />
             </div>
+
             <h1
               className="text-[28px] font-semibold tracking-[-0.028em] leading-tight"
               style={{ color: 'var(--hig-label-primary)' }}
@@ -161,14 +212,15 @@ export const Stage: React.FC<StageProps> = ({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              {fleets.map((fleet) => (
+              {fleets.map((fleet, idx) => (
                 <div
                   key={fleet.id}
-                  className="p-4 rounded-2xl transition-all flex flex-col justify-between gap-4"
                   style={{
                     background: 'var(--hig-surface)',
                     border: '1px solid var(--hig-hairline)',
+                    animationDelay: `${Math.min(idx, 5) * 45}ms`,
                   }}
+                  className="hig-card hig-animate-card p-4 rounded-2xl flex flex-col justify-between gap-4"
                 >
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
@@ -192,11 +244,11 @@ export const Stage: React.FC<StageProps> = ({
                       {fleet.description}
                     </p>
                     <div className="flex flex-wrap gap-1.5 pt-1">
-                      {fleet.members.map((m, idx) => {
+                      {fleet.members.map((m, mIdx) => {
                         const meta = AGENT_META[m.kind];
                         return (
                           <span
-                            key={idx}
+                            key={mIdx}
                             className="px-2 py-0.5 rounded-full text-[11px] sf-mono font-medium"
                             style={{ background: meta.tint, color: meta.hex }}
                           >
@@ -209,8 +261,7 @@ export const Stage: React.FC<StageProps> = ({
 
                   <button
                     onClick={() => onLaunchFleet(fleet, welcomeProxy)}
-                    className="w-full h-8 rounded-full text-white text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 transition-opacity hover:opacity-90 active:scale-[0.99] cursor-pointer"
-                    style={{ background: 'var(--hig-blue)' }}
+                    className="hig-primary-btn w-full h-8 rounded-full text-white text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Rocket className="w-3.5 h-3.5" />
                     一键拉起此编队（{welcomeProxy ? '带代理' : '直连'}）
@@ -229,17 +280,18 @@ export const Stage: React.FC<StageProps> = ({
               单个原生 CLI
             </h2>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              {presets.map((preset) => {
+              {presets.map((preset, idx) => {
                 const meta = AGENT_META[preset.kind];
                 return (
                   <button
                     key={preset.id}
                     onClick={() => onQuickLaunchPreset(preset, welcomeProxy)}
-                    className="p-3.5 rounded-2xl text-left transition-all hover:scale-[1.01] active:scale-[0.99] space-y-1.5 cursor-pointer"
                     style={{
                       background: 'var(--hig-surface)',
                       border: '1px solid var(--hig-hairline)',
+                      animationDelay: `${Math.min(idx, 6) * 35}ms`,
                     }}
+                    className="hig-card hig-animate-card p-3.5 rounded-2xl text-left space-y-1.5 cursor-pointer"
                   >
                     <div className="flex items-center justify-between">
                       <span
@@ -277,16 +329,41 @@ export const Stage: React.FC<StageProps> = ({
 
   // Overview Mode: macOS Mission Control Grid for 7–20+ sessions
   if (layout === 'overview') {
+    const attCount = sessions.filter(
+      (s) => s.status === 'needs_attention' || s.unread_count > 0
+    ).length;
+
     return (
       <main className="flex-1 min-w-0 rounded-2xl overflow-y-auto p-5 hig-glass">
-        <div className="flex items-center justify-between mb-4 px-1">
-          <div className="text-[12.5px] tabular" style={{ color: 'var(--hig-label-secondary)' }}>
-            全局总览 · 共{' '}
-            <span className="font-semibold" style={{ color: 'var(--hig-label-primary)' }}>
-              {sessions.length}
-            </span>{' '}
-            个原生会话（点击卡片全屏进入）
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4 px-0.5">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="text-[12.5px] tabular" style={{ color: 'var(--hig-label-secondary)' }}>
+              全局总览 · 共{' '}
+              <span className="font-semibold" style={{ color: 'var(--hig-label-primary)' }}>
+                {sessions.length}
+              </span>{' '}
+              个会话
+            </div>
+
+            <HigSegmentedControl<OverviewFilter>
+              size="sm"
+              value={overviewFilter}
+              onChange={setOverviewFilter}
+              options={[
+                { value: 'all', label: '全部' },
+                {
+                  value: 'attention',
+                  label: attCount > 0 ? `待处理 (${attCount})` : '待处理',
+                  activeTint: 'var(--hig-orange-soft)',
+                  activeColor: 'var(--hig-orange)',
+                },
+                { value: 'running', label: '运行中' },
+                { value: 'idle', label: '空闲' },
+                { value: 'exited', label: '已退出' },
+              ]}
+            />
           </div>
+
           <button
             onClick={() => onOpenLauncher('single')}
             className="hig-capsule h-7 px-3 text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
@@ -297,174 +374,226 @@ export const Stage: React.FC<StageProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3.5">
-          {sessions.map((s) => {
-            const meta = AGENT_META[s.kind];
-            const isActive = s.id === activeSessionId;
-            return (
-              <div
-                key={s.id}
-                onClick={() => onEnterFocus(s.id)}
-                className="p-4 rounded-2xl transition-all hover:scale-[1.01] cursor-pointer flex flex-col justify-between gap-3"
-                style={{
-                  background:
-                    s.status === 'needs_attention'
-                      ? 'var(--hig-orange-soft)'
-                      : 'var(--hig-surface)',
-                  border: `1px solid ${
-                    s.status === 'needs_attention'
-                      ? 'rgba(255, 159, 10, 0.38)'
-                      : isActive
-                      ? 'var(--hig-blue-border)'
-                      : 'var(--hig-hairline)'
-                  }`,
-                }}
-              >
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="px-1.5 py-[1px] rounded-md text-[10px] sf-mono font-semibold shrink-0"
-                        style={{ background: meta.tint, color: meta.hex }}
-                      >
-                        {meta.short}
-                      </span>
-                      <span
-                        className="text-[13.5px] font-semibold truncate sf-mono tracking-[-0.01em]"
-                        style={{ color: 'var(--hig-label-primary)' }}
-                      >
-                        @{s.name}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1 shrink-0">
-                      {s.unread_count > 0 && (
-                        <span
-                          className="px-1.5 py-0 rounded-full text-[10px] font-semibold text-white tabular"
-                          style={{ background: 'var(--hig-blue)' }}
-                        >
-                          {s.unread_count}
-                        </span>
-                      )}
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onCloseSession(s.id);
-                        }}
-                        className="w-6 h-6 rounded-full flex items-center justify-center hover:bg-black/15 cursor-pointer"
-                        style={{ color: 'var(--hig-label-tertiary)' }}
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div
-                    className="flex items-center gap-1.5 text-[11px]"
-                    style={{ color: 'var(--hig-label-secondary)' }}
-                  >
-                    <span
-                      className="px-2 py-0 rounded-full"
-                      style={{ background: 'var(--hig-glass-pill)' }}
-                    >
-                      {s.workspace}
-                    </span>
-                    {s.role && <span className="truncate">{s.role}</span>}
-                    {s.git_branch && (
-                      <span
-                        className="inline-flex items-center gap-0.5 sf-mono truncate"
-                        style={{ color: 'var(--hig-green)' }}
-                      >
-                        <GitBranch className="w-3 h-3 shrink-0" />
-                        {s.git_branch}
-                      </span>
-                    )}
-                  </div>
-
-                  <div
-                    className="text-[11px] sf-mono truncate"
-                    style={{ color: 'var(--hig-label-tertiary)' }}
-                    title={s.cwd}
-                  >
-                    {s.cwd}
-                  </div>
-                </div>
-
-                {/* Live Telemetry Snippet */}
+        {sortedOverview.length === 0 ? (
+          <div
+            className="py-16 text-center text-[13px]"
+            style={{ color: 'var(--hig-label-secondary)' }}
+          >
+            当前筛选条件下暂无会话
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3.5">
+            {sortedOverview.map((s, idx) => {
+              const meta = AGENT_META[s.kind];
+              const st = statusMeta(s.status);
+              const isActive = s.id === activeSessionId;
+              const confirming = confirmCloseId === s.id;
+              return (
                 <div
-                  className="p-2.5 rounded-xl sf-mono text-[11px] min-h-[46px] flex items-center"
+                  key={s.id}
+                  onClick={() => onEnterFocus(s.id)}
+                  className="hig-card hig-animate-card p-4 rounded-2xl cursor-pointer flex flex-col justify-between gap-3"
                   style={{
-                    background: 'var(--hig-terminal-bg)',
-                    border: '1px solid var(--hig-hairline)',
+                    background:
+                      s.status === 'needs_attention'
+                        ? 'var(--hig-orange-soft)'
+                        : 'var(--hig-surface)',
+                    border: `1px solid ${
+                      s.status === 'needs_attention'
+                        ? 'var(--hig-orange-border)'
+                        : isActive
+                        ? 'var(--hig-blue-border)'
+                        : 'var(--hig-hairline)'
+                    }`,
+                    animationDelay: `${Math.min(idx, 8) * 30}ms`,
                   }}
                 >
-                  {s.attention_reason ? (
-                    <span
-                      className="flex items-center gap-1.5 font-medium"
-                      style={{ color: 'var(--hig-orange)' }}
-                    >
-                      <Bell className="w-3.5 h-3.5 shrink-0" />
-                      {s.attention_reason}
-                    </span>
-                  ) : (
-                    <span
-                      className="line-clamp-2 break-all"
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="px-1.5 py-[1px] rounded-md text-[10px] sf-mono font-semibold shrink-0"
+                          style={{ background: meta.tint, color: meta.hex }}
+                        >
+                          {meta.short}
+                        </span>
+                        <span
+                          className="text-[13.5px] font-semibold truncate sf-mono tracking-[-0.01em]"
+                          style={{ color: 'var(--hig-label-primary)' }}
+                        >
+                          @{s.name}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {s.unread_count > 0 && !confirming && (
+                          <span
+                            className="px-1.5 py-0 rounded-full text-[10px] font-semibold text-white tabular"
+                            style={{ background: 'var(--hig-blue)' }}
+                          >
+                            {s.unread_count}
+                          </span>
+                        )}
+                        {confirming ? (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmCloseId(null);
+                              onCloseSession(s.id);
+                            }}
+                            className="px-2 py-0.5 rounded-full text-[10px] font-semibold text-white cursor-pointer"
+                            style={{ background: 'var(--hig-red)' }}
+                          >
+                            确认关闭
+                          </button>
+                        ) : (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (s.status === 'exited' || e.shiftKey) {
+                                onCloseSession(s.id);
+                              } else {
+                                setConfirmCloseId(s.id);
+                              }
+                            }}
+                            className="hig-icon-btn w-6 h-6 rounded-full flex items-center justify-center cursor-pointer"
+                            style={{ color: 'var(--hig-label-tertiary)' }}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div
+                      className="flex items-center gap-1.5 text-[11px] flex-wrap"
                       style={{ color: 'var(--hig-label-secondary)' }}
                     >
-                      {s.last_preview || 'Idle'}
-                    </span>
-                  )}
-                </div>
-
-                {/* Quick Card Actions */}
-                <div
-                  className="flex items-center justify-between pt-0.5"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <span
-                    className="text-[10.5px] sf-mono uppercase tracking-wider"
-                    style={{ color: 'var(--hig-label-tertiary)' }}
-                  >
-                    {s.status}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={() => onPeekSession(s)}
-                      className="hig-capsule h-6 px-2.5 text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                      style={{ color: 'var(--hig-label-primary)' }}
-                    >
-                      <Eye className="w-3 h-3" />
-                      窥视
-                    </button>
-                    <button
-                      onClick={() => onOpenQuickSend(s.name)}
-                      className="h-6 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                      style={{
-                        background: 'var(--hig-blue-soft)',
-                        color: 'var(--hig-blue)',
-                      }}
-                    >
-                      <Send className="w-3 h-3" />
-                      发消息
-                    </button>
-                    {s.status === 'exited' && (
-                      <button
-                        onClick={() => onRelaunchSession(s.id)}
-                        className="h-6 w-6 rounded-full inline-flex items-center justify-center cursor-pointer"
-                        style={{
-                          background: 'var(--hig-green-soft)',
-                          color: 'var(--hig-green)',
-                        }}
+                      <span
+                        className="px-2 py-0 rounded-full"
+                        style={{ background: 'var(--hig-glass-pill)' }}
                       >
-                        <RotateCcw className="w-3 h-3" />
-                      </button>
+                        {s.workspace}
+                      </span>
+                      {s.role && <span className="truncate">{s.role}</span>}
+                      {s.git_branch && (
+                        <span
+                          className="inline-flex items-center gap-0.5 sf-mono truncate"
+                          style={{ color: 'var(--hig-green)' }}
+                        >
+                          <GitBranch className="w-3 h-3 shrink-0" />
+                          {s.git_branch}
+                        </span>
+                      )}
+                      {s.proxy_enabled && (
+                        <span
+                          className="inline-flex items-center gap-0.5 sf-mono text-[10px]"
+                          style={{ color: 'var(--hig-green)' }}
+                        >
+                          <Globe className="w-2.5 h-2.5" />
+                          Proxy
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      className="text-[11px] sf-mono truncate"
+                      style={{ color: 'var(--hig-label-tertiary)' }}
+                      title={s.cwd}
+                    >
+                      {s.cwd}
+                    </div>
+                  </div>
+
+                  {/* Live Telemetry Snippet */}
+                  <div
+                    className="p-2.5 rounded-xl sf-mono text-[11px] min-h-[46px] flex items-center"
+                    style={{
+                      background: 'var(--hig-terminal-bg)',
+                      border: '1px solid var(--hig-hairline)',
+                    }}
+                  >
+                    {s.attention_reason ? (
+                      <span
+                        className="flex items-center gap-1.5 font-medium"
+                        style={{ color: 'var(--hig-orange)' }}
+                      >
+                        <Bell className="w-3.5 h-3.5 shrink-0" />
+                        {s.attention_reason}
+                      </span>
+                    ) : (
+                      <span
+                        className="line-clamp-2 break-all"
+                        style={{ color: 'var(--hig-label-secondary)' }}
+                      >
+                        {s.last_preview || st.label}
+                      </span>
                     )}
                   </div>
+
+                  {/* Card Footer */}
+                  <div
+                    className="flex items-center justify-between pt-0.5 gap-1"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <span
+                      className="inline-flex items-center gap-1.5 text-[11px] font-medium"
+                      style={{ color: st.color }}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${st.dotClass}`}
+                        style={{ background: st.color }}
+                      />
+                      {st.label}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => onPinToSplit(s.id)}
+                        title="加入分屏并排"
+                        className="hig-capsule h-6 px-2 text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                        style={{ color: 'var(--hig-label-secondary)' }}
+                      >
+                        <Columns2 className="w-3 h-3" />
+                      </button>
+                      <button
+                        onClick={() => onPeekSession(s)}
+                        className="hig-capsule h-6 px-2.5 text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                        style={{ color: 'var(--hig-label-primary)' }}
+                      >
+                        <Eye className="w-3 h-3" />
+                        窥视
+                      </button>
+                      <button
+                        onClick={() => onOpenQuickSend(s.name)}
+                        className="h-6 px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                        style={{
+                          background: 'var(--hig-blue-soft)',
+                          color: 'var(--hig-blue)',
+                        }}
+                      >
+                        <Send className="w-3 h-3" />
+                        发消息
+                      </button>
+                      {s.status === 'exited' && (
+                        <button
+                          onClick={() => onRelaunchSession(s.id)}
+                          title="重启会话"
+                          className="h-6 w-6 rounded-full inline-flex items-center justify-center cursor-pointer"
+                          style={{
+                            background: 'var(--hig-green-soft)',
+                            color: 'var(--hig-green)',
+                          }}
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </main>
     );
   }
@@ -514,14 +643,21 @@ export const Stage: React.FC<StageProps> = ({
             session={session}
             allSessions={sessions}
             presets={presets}
+            proxy={proxy}
             focused={session.id === activeSessionId}
+            searchOpen={searchSessionId === session.id}
             showSlotSwitcher={layout !== 'focus' && sessions.length > 1}
             onFocus={() => onFocusSession(session.id)}
+            onCloseSearch={onCloseSearch}
             onSwitchSlotSession={(newId) => onSetSlotSession(idx, newId)}
             onPromoteToAgent={(payload) => onPromoteSession(session.id, payload)}
+            onResetToShell={() => onResetSessionToShell(session.id)}
+            onToggleProxy={() => onToggleSessionProxy(session)}
+            onDismissAttention={() => onDismissAttention(session.id)}
             onClose={() => onCloseSession(session.id)}
-            onRelaunch={() => onRelaunchSession(session.id)}
+            onRelaunch={(useProxy) => onRelaunchSession(session.id, useProxy)}
             onOpenQuickSend={onOpenQuickSend}
+            onNotify={onNotify}
           />
         ))}
       </div>
