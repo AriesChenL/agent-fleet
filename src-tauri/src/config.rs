@@ -1,7 +1,7 @@
 use chrono::Utc;
 use fleet_core::{
     AgentKind, AgentPreset, AppConfig, DetectedProxy, FleetMemberTemplate, FleetTemplate,
-    ProxyCheckResult, ProxyConfig, ProxyHealth,
+    ProxyCheckResult, ProxyConfig, ProxyHealth, WorkspaceSnapshot,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -19,6 +19,33 @@ pub fn config_dir() -> PathBuf {
 
 pub fn config_file_path() -> PathBuf {
     config_dir().join("config.json")
+}
+
+pub fn workspace_state_path() -> PathBuf {
+    config_dir().join("workspace-state.json")
+}
+
+pub fn load_workspace_snapshot() -> WorkspaceSnapshot {
+    let path = workspace_state_path();
+    if let Ok(content) = fs::read_to_string(&path) {
+        if let Ok(snap) = serde_json::from_str::<WorkspaceSnapshot>(&content) {
+            return snap;
+        }
+    }
+    WorkspaceSnapshot::default()
+}
+
+/// Atomically persists the current workspace sessions, terminal scrollback tails, layout, and recent messages.
+pub fn save_workspace_snapshot(snap: &WorkspaceSnapshot) -> anyhow::Result<()> {
+    let path = workspace_state_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let json = serde_json::to_string(snap)?;
+    fs::write(&tmp, json)?;
+    fs::rename(&tmp, &path)?;
+    Ok(())
 }
 
 pub fn default_home_dir() -> String {

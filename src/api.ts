@@ -13,6 +13,7 @@ import type {
   ProxyHealth,
   PtyDataEvent,
   ResourceMetrics,
+  SavedUiLayout,
   SendMessageRequest,
   SendMessageResponse,
   SessionInfo,
@@ -48,6 +49,20 @@ export function base64ToUint8Array(b64: string): Uint8Array {
 
 export const fleetApi = {
   getBootstrapState: (): Promise<BootstrapState> => invoke('get_bootstrap_state'),
+
+  saveUiLayout: (uiLayout: SavedUiLayout): Promise<void> =>
+    invoke('save_ui_layout', { uiLayout }),
+
+  resumeSession: (
+    sessionId: string,
+    extraArgs?: string[],
+    useProxy?: boolean | null
+  ): Promise<SessionInfo> =>
+    invoke('resume_session', {
+      sessionId,
+      extraArgs: extraArgs ?? null,
+      useProxy: useProxy ?? null,
+    }),
 
   spawnSession: (req: SpawnSessionRequest): Promise<SessionInfo> =>
     invoke('spawn_session', { req }),

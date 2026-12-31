@@ -228,8 +228,29 @@ export default function App() {
           void runProxyCheck({ ...boot.config.proxy, enabled: true });
         }
         if (boot.sessions.length > 0) {
-          setActiveSessionId(boot.sessions[0].id);
-          setSlotIds(boot.sessions.slice(0, 4).map((s) => s.id));
+          const idSet = new Set(boot.sessions.map((s) => s.id));
+          const savedUi = boot.ui_layout;
+          const restoredActive =
+            savedUi?.active_session_id && idSet.has(savedUi.active_session_id)
+              ? savedUi.active_session_id
+              : boot.sessions[0].id;
+          const restoredSlots =
+            savedUi?.slot_ids?.filter((id) => idSet.has(id)) ?? [];
+          setActiveSessionId(restoredActive);
+          setSlotIds(
+            restoredSlots.length > 0
+              ? restoredSlots.slice(0, 4)
+              : boot.sessions.slice(0, 4).map((s) => s.id)
+          );
+          if (
+            savedUi?.layout &&
+            ['focus', 'split2', 'grid4', 'overview'].includes(savedUi.layout)
+          ) {
+            setLayout(savedUi.layout as LayoutMode);
+          }
+          if (boot.sessions.every((s) => s.status === 'exited')) {
+            showToast(`已恢复上次的 ${boot.sessions.length} 个会话记录，点击「恢复运行」即可原地续接`);
+          }
         }
 
         if (
@@ -681,6 +702,21 @@ export default function App() {
     [showToast]
   );
 
+  // Keep Rust backend informed of current layout/slots for accurate snapshot persistence
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const t = window.setTimeout(() => {
+      fleetApi
+        .saveUiLayout({
+          layout,
+          active_session_id: activeSessionId,
+          slot_ids: slotIds,
+        })
+        .catch(() => {});
+    }, 250);
+    return () => window.clearTimeout(t);
+  }, [layout, activeSessionId, slotIds]);
+
   const closeExitedSessions = useCallback(async () => {
     const exited = sessions.filter((s) => s.status === 'exited');
     for (const s of exited) {
@@ -690,6 +726,46 @@ export default function App() {
       showToast(`已清理 ${exited.length} 个已退出会话`);
     }
   }, [sessions, showToast]);
+
+  const resumeSession = useCallback(
+    async (id: string, extraArgs: string[] = [], useProxyOverride?: boolean) => {
+      try {
+        const resumed = await fleetApi.resumeSession(
+          id,
+          extraArgs,
+          useProxyOverride ?? null
+        );
+        setActiveSessionId(resumed.id);
+        requestAnimationFrame(() => terminalRegistry.focus(resumed.id));
+        showToast(
+          extraArgs.includes('--continue')
+            ? `正在续接 @${resumed.name} 上次对话…`
+            : `已原地恢复 @${resumed.name}`
+        );
+      } catch (err) {
+        showToast(`恢复失败: ${String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const resumeAllExitedSessions = useCallback(async () => {
+    const exited = sessions.filter((s) => s.status === 'exited');
+    let okCount = 0;
+    for (const s of exited) {
+      try {
+        const extra = s.kind === 'claude' ? ['--continue'] : [];
+        await fleetApi.resumeSession(s.id, extra, null);
+        okCount += 1;
+      } catch {
+        // continue resuming remaining sessions
+      }
+    }
+    if (okCount > 0) {
+      showToast(`已原地恢复 ${okCount} 个会话`);
+      refocusActiveTerminal();
+    }
+  }, [sessions, showToast, refocusActiveTerminal]);
 
   const relaunchSession = useCallback(
     async (id: string, useProxy?: boolean) => {
@@ -937,7 +1013,15 @@ export default function App() {
           onPinToSplit={pinToSplit}
           onCloseSession={closeSession}
           onCloseExitedSessions={() => void closeExitedSessions()}
-          onRelaunchSession={(id) => void relaunchSession(id)}
+          onResumeAllExited={() => void resumeAllExitedSessions()}
+          onRelaunchSession={(id) => {
+            const target = sessions.find((s) => s.id === id);
+            if (target?.status === 'exited') {
+              void resumeSession(id);
+            } else {
+              void relaunchSession(id);
+            }
+          }}
           onRenameSession={renameSession}
           onDismissAttention={(id) => void dismissAttention(id)}
           onCreateGroup={createGroup}
@@ -975,6 +1059,9 @@ export default function App() {
           onRunProxyCheck={() => void runProxyCheck(config.proxy)}
           onDismissAttention={(sid) => void dismissAttention(sid)}
           onCloseSession={closeSession}
+          onResumeSession={(id, extraArgs, useProxy) =>
+            void resumeSession(id, extraArgs, useProxy)
+          }
           onRelaunchSession={(id, useProxy) => void relaunchSession(id, useProxy)}
           onQuickLaunchPreset={(preset, useProxy) => void quickLaunchPreset(preset, useProxy)}
           onLaunchFleet={(fleet, useProxy) => void launchFleet(fleet, undefined, useProxy)}

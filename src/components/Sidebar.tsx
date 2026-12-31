@@ -39,6 +39,7 @@ interface SidebarProps {
   onPinToSplit: (id: string) => void;
   onCloseSession: (id: string) => void;
   onCloseExitedSessions: () => void;
+  onResumeAllExited: () => void;
   onRelaunchSession: (id: string) => void;
   onRenameSession: (
     id: string,
@@ -102,6 +103,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onPinToSplit,
   onCloseSession,
   onCloseExitedSessions,
+  onResumeAllExited,
   onRelaunchSession,
   onRenameSession,
   onDismissAttention,
@@ -1026,14 +1028,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })}
 
           {exitedCount > 0 && (
-            <div className="pt-1 px-1">
+            <div className="pt-1 px-1 flex items-center gap-1.5">
+              <button
+                onClick={onResumeAllExited}
+                title="原地恢复所有已保存/已退出会话（Claude 自动续接上次对话）"
+                className="hig-capsule flex-1 h-7 px-2 text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
+                style={{ color: 'var(--hig-blue)' }}
+              >
+                <RotateCcw className="w-3 h-3" />
+                全部恢复 ({exitedCount})
+              </button>
               <button
                 onClick={onCloseExitedSessions}
-                className="hig-capsule w-full h-7 px-2.5 text-[11px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                title="移除所有已退出会话"
+                className="hig-capsule h-7 px-2.5 text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer"
                 style={{ color: 'var(--hig-label-secondary)' }}
               >
                 <Trash2 className="w-3 h-3" />
-                清理已退出会话 ({exitedCount})
+                清理
               </button>
             </div>
           )}

@@ -376,3 +376,37 @@ pub struct StorageCleanupResult {
     pub removed_files: u32,
     pub freed_bytes: u64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedSessionSnapshot {
+    pub info: SessionInfo,
+    pub orig_req: SpawnSessionRequest,
+    /// Last <= 128 KiB of raw ANSI PTY output (Base64) so terminal content restores visually
+    #[serde(default)]
+    pub replay_b64: String,
+    /// Last <= 80 stripped plain-text lines so peek works even before resuming
+    #[serde(default)]
+    pub text_lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SavedUiLayout {
+    #[serde(default)]
+    pub layout: String,
+    #[serde(default)]
+    pub active_session_id: Option<String>,
+    #[serde(default)]
+    pub slot_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WorkspaceSnapshot {
+    #[serde(default)]
+    pub sessions: Vec<SavedSessionSnapshot>,
+    #[serde(default)]
+    pub messages: Vec<AgentMessage>,
+    #[serde(default)]
+    pub ui: SavedUiLayout,
+    #[serde(default)]
+    pub saved_at: i64,
+}

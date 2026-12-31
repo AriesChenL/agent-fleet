@@ -7,8 +7,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use fleet_core::{
     AgentKind, AgentMessage, AppConfig, DetectedProxy, PeekResponse, ProxyCheckResult, ProxyConfig,
-    ProxyHealth, ResourceMetrics, SendMessageRequest, SendMessageResponse, SessionInfo,
-    SpawnSessionRequest, StorageCleanupResult,
+    ProxyHealth, ResourceMetrics, SavedUiLayout, SendMessageRequest, SendMessageResponse,
+    SessionInfo, SpawnSessionRequest, StorageCleanupResult,
 };
 use parking_lot::RwLock;
 use serde::Serialize;
@@ -22,6 +22,7 @@ pub struct AppState {
     pub config: Arc<RwLock<AppConfig>>,
     pub proxy_health: Arc<RwLock<ProxyHealth>>,
     pub proxy_egress: Arc<RwLock<Option<ProxyCheckResult>>>,
+    pub ui_layout: Arc<RwLock<SavedUiLayout>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -29,6 +30,7 @@ pub struct BootstrapState {
     pub sessions: Vec<SessionInfo>,
     pub messages: Vec<AgentMessage>,
     pub config: AppConfig,
+    pub ui_layout: SavedUiLayout,
     pub proxy_health: ProxyHealth,
     pub proxy_egress: Option<ProxyCheckResult>,
     pub ipc_url: String,
@@ -42,6 +44,7 @@ pub async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<Bootstrap
     let pty = state.pty.clone();
     let broker = state.broker.clone();
     let cfg = state.config.read().clone();
+    let ui_layout = state.ui_layout.read().clone();
     let proxy_health = state.proxy_health.read().clone();
     let proxy_egress = state.proxy_egress.read().clone();
     tokio::task::spawn_blocking(move || {
@@ -50,6 +53,7 @@ pub async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<Bootstrap
             sessions: pty.list_sessions(),
             messages: broker.list_messages(),
             config: cfg,
+            ui_layout,
             proxy_health,
             proxy_egress,
             ipc_url: pty.ipc_url(),
@@ -60,6 +64,26 @@ pub async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<Bootstrap
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn save_ui_layout(state: State<'_, AppState>, ui_layout: SavedUiLayout) {
+    *state.ui_layout.write() = ui_layout;
+}
+
+#[tauri::command]
+pub async fn resume_session(
+    state: State<'_, AppState>,
+    session_id: String,
+    extra_args: Option<Vec<String>>,
+    use_proxy: Option<bool>,
+) -> Result<SessionInfo, String> {
+    let pty = state.pty.clone();
+    let args = extra_args.unwrap_or_default();
+    tokio::task::spawn_blocking(move || pty.resume_session(&session_id, args, use_proxy))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{:#}", e))
 }
 
 #[tauri::command]

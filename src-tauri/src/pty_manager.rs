@@ -3,7 +3,9 @@ use anyhow::{anyhow, Context, Result};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use chrono::Utc;
-use fleet_core::{AppConfig, SessionInfo, SessionStatus, SpawnSessionRequest};
+use fleet_core::{
+    AppConfig, SavedSessionSnapshot, SessionInfo, SessionStatus, SpawnSessionRequest,
+};
 use parking_lot::{Mutex, RwLock};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
@@ -18,6 +20,8 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const MAX_REPLAY_BYTES: usize = 256 * 1024;
+const MAX_SNAPSHOT_REPLAY_BYTES: usize = 128 * 1024;
+const MAX_SNAPSHOT_TEXT_LINES: usize = 80;
 const MAX_TEXT_LINES: usize = 400;
 const PTY_COALESCE_WINDOW_MS: u64 = 10;
 const PTY_COALESCE_MAX_BYTES: usize = 32 * 1024;
@@ -254,13 +258,38 @@ impl PtyManager {
         self.order.write().push(session_id.clone());
         self.sink.emit_session_update(info.clone());
 
+        self.spawn_io_threads(&session_id, reader, runtime, closed_flag.clone())?;
+
+        // Optional initial prompt delivered shortly after launch
+        if let Some(prompt) = initial_prompt.filter(|p| !p.trim().is_empty()) {
+            let writer_clone = writer.clone();
+            let closed_prompt = closed_flag.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1600));
+                if !closed_prompt.load(Ordering::Acquire) {
+                    let _ = write_bracketed_paste(&writer_clone, &prompt);
+                }
+            });
+        }
+
+        Ok(info)
+    }
+
+    fn spawn_io_threads(
+        &self,
+        session_id: &str,
+        mut reader: Box<dyn Read + Send>,
+        runtime: Arc<Mutex<SessionRuntime>>,
+        closed_flag: Arc<AtomicBool>,
+    ) -> Result<()> {
+        let short_id: String = session_id.chars().take(8).collect();
         // Bounded PTY output coalescer (merges bursts up to 10ms / 32 KiB per IPC frame)
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(PTY_CHANNEL_CAPACITY);
         let sink_flush = self.sink.clone();
-        let sid_flush = session_id.clone();
+        let sid_flush = session_id.to_string();
         let closed_flush = closed_flag.clone();
         std::thread::Builder::new()
-            .name(format!("pty-flush-{}", &session_id[..8]))
+            .name(format!("pty-flush-{}", short_id))
             .spawn(move || {
                 let mut acc: Vec<u8> = Vec::with_capacity(PTY_COALESCE_MAX_BYTES);
                 let window = Duration::from_millis(PTY_COALESCE_WINDOW_MS);
@@ -299,10 +328,10 @@ impl PtyManager {
 
         // Spawn dedicated blocking reader thread for PTY output
         let sink = self.sink.clone();
-        let rt_clone = runtime.clone();
-        let closed_read = closed_flag.clone();
+        let rt_clone = runtime;
+        let closed_read = closed_flag;
         std::thread::Builder::new()
-            .name(format!("pty-reader-{}", &session_id[..8]))
+            .name(format!("pty-reader-{}", short_id))
             .spawn(move || {
                 let mut buf = [0u8; 8192];
                 let mut last_emit = Instant::now() - Duration::from_secs(1);
@@ -391,13 +420,13 @@ impl PtyManager {
                 drop(tx);
 
                 // Process exited naturally — release master & writer FDs immediately, and NEVER
-                // emit a ghost update if the session was explicitly closed.
+                // emit a ghost update if the session was explicitly closed or replaced.
                 if closed_read.load(Ordering::Acquire) {
                     return;
                 }
                 let updated = {
                     let mut rt = rt_clone.lock();
-                    if rt.closed.load(Ordering::Acquire) {
+                    if rt.closed.load(Ordering::Acquire) || !Arc::ptr_eq(&rt.closed, &closed_read) {
                         return;
                     }
                     let exit_code = rt
@@ -424,19 +453,273 @@ impl PtyManager {
             })
             .context("Failed to spawn PTY reader thread")?;
 
-        // Optional initial prompt delivered shortly after launch
-        if let Some(prompt) = initial_prompt.filter(|p| !p.trim().is_empty()) {
-            let writer_clone = writer.clone();
-            let closed_prompt = closed_flag.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(1600));
-                if !closed_prompt.load(Ordering::Acquire) {
-                    let _ = write_bracketed_paste(&writer_clone, &prompt);
+        Ok(())
+    }
+
+    /// Restores previously persisted sessions into memory as dormant (zero-process) sessions
+    /// carrying their exact sidebar order, group, CWD, proxy state, and colored terminal scrollback.
+    pub fn restore_from_snapshots(&self, saved: Vec<SavedSessionSnapshot>) {
+        let mut sessions = self.sessions.write();
+        let mut order = self.order.write();
+        let divider = b"\r\n\x1b[2m\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80 \xe5\xb7\xb2\xe6\x81\xa2\xe5\xa4\x8d\xe4\xb8\x8a\xe6\xac\xa1\xe4\xbc\x9a\xe8\xaf\x9d\xe8\xae\xb0\xe5\xbd\x95 \xc2\xb7 \xe7\x82\xb9\xe5\x87\xbb\xe3\x80\x8c\xe6\x81\xa2\xe5\xa4\x8d\xe8\xbf\x90\xe8\xa1\x8c\xe3\x80\x8d\xe5\x8d\xb3\xe5\x8f\xaf\xe5\x8e\x9f\xe5\x9c\xb0\xe7\xbb\xad\xe6\x8e\xa5 \xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\x1b[0m\r\n";
+
+        for item in saved {
+            if sessions.contains_key(&item.info.id) {
+                continue;
+            }
+            let mut info = item.info;
+            info.status = SessionStatus::Exited;
+            info.attention_reason = None;
+            info.unread_count = 0;
+            info.git_branch = detect_git_branch(&info.cwd);
+            if info.last_preview.trim().is_empty() {
+                info.last_preview = "已恢复上次记录 · 点击恢复运行".into();
+            }
+
+            let mut replay_buf = VecDeque::with_capacity(64 * 1024);
+            if !item.replay_b64.is_empty() {
+                if let Ok(raw) = BASE64.decode(&item.replay_b64) {
+                    let start = raw.len().saturating_sub(MAX_REPLAY_BYTES);
+                    replay_buf.extend(&raw[start..]);
+                    if !replay_buf.is_empty() {
+                        replay_buf.extend(divider.iter().copied());
+                    }
                 }
-            });
+            }
+
+            let mut text_lines = VecDeque::with_capacity(MAX_TEXT_LINES);
+            for line in item.text_lines.into_iter().take(MAX_TEXT_LINES) {
+                text_lines.push_back(line);
+            }
+
+            let sid = info.id.clone();
+            let runtime = Arc::new(Mutex::new(SessionRuntime {
+                info,
+                master: None,
+                writer: None,
+                child: None,
+                child_pid: None,
+                pgid: None,
+                closed: Arc::new(AtomicBool::new(false)),
+                replay_buf,
+                text_lines,
+                partial_line: String::new(),
+                pending_cr: false,
+                output_seq: 0,
+                watchdog_checked_seq: 0,
+                last_output_at: Instant::now(),
+                explicit_status_until: None,
+                temp_files: Vec::new(),
+                orig_req: item.orig_req,
+            }));
+
+            sessions.insert(sid.clone(), runtime);
+            order.push(sid);
+        }
+    }
+
+    /// Captures a lightweight snapshot of all open/restored sessions for persistence across restarts.
+    pub fn snapshot_sessions(&self) -> Vec<SavedSessionSnapshot> {
+        let runtimes: Vec<Arc<Mutex<SessionRuntime>>> = {
+            let order = self.order.read();
+            let map = self.sessions.read();
+            order.iter().filter_map(|id| map.get(id).cloned()).collect()
+        };
+
+        let mut raw_entries = Vec::with_capacity(runtimes.len());
+        for rt in runtimes {
+            let guard = rt.lock();
+            if guard.closed.load(Ordering::Acquire) {
+                continue;
+            }
+            let replay_len = guard.replay_buf.len();
+            let start = replay_len.saturating_sub(MAX_SNAPSHOT_REPLAY_BYTES);
+            let replay_bytes: Vec<u8> = guard.replay_buf.iter().skip(start).copied().collect();
+
+            let text_len = guard.text_lines.len();
+            let tstart = text_len.saturating_sub(MAX_SNAPSHOT_TEXT_LINES);
+            let text_lines: Vec<String> = guard.text_lines.iter().skip(tstart).cloned().collect();
+
+            raw_entries.push((
+                guard.info.clone(),
+                guard.orig_req.clone(),
+                replay_bytes,
+                text_lines,
+            ));
         }
 
-        Ok(info)
+        // Base64-encode outside all locks
+        raw_entries
+            .into_iter()
+            .map(|(info, orig_req, replay_bytes, text_lines)| SavedSessionSnapshot {
+                info,
+                orig_req,
+                replay_b64: if replay_bytes.is_empty() {
+                    String::new()
+                } else {
+                    BASE64.encode(&replay_bytes)
+                },
+                text_lines,
+            })
+            .collect()
+    }
+
+    /// Resumes an exited or restored session IN-PLACE on the exact same `session_id`, preserving
+    /// its sidebar position, split slot, group, and previous terminal scrollback history.
+    pub fn resume_session(
+        &self,
+        session_id: &str,
+        extra_args: Vec<String>,
+        use_proxy_override: Option<bool>,
+    ) -> Result<SessionInfo> {
+        let rt = {
+            let map = self.sessions.read();
+            map.get(session_id)
+                .cloned()
+                .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?
+        };
+
+        let (mut orig_req, cur_name, cur_ws, cur_cwd) = {
+            let guard = rt.lock();
+            if guard.info.status != SessionStatus::Exited {
+                return Ok(guard.info.clone());
+            }
+            (
+                guard.orig_req.clone(),
+                guard.info.name.clone(),
+                guard.info.workspace.clone(),
+                guard.info.cwd.clone(),
+            )
+        };
+
+        if let Some(override_val) = use_proxy_override {
+            orig_req.use_proxy = Some(override_val);
+        }
+        let mut merged_args = orig_req.args.clone();
+        for a in extra_args {
+            if !merged_args.contains(&a) {
+                merged_args.push(a);
+            }
+        }
+
+        let cols = orig_req.cols.unwrap_or(120).max(20);
+        let rows = orig_req.rows.unwrap_or(36).max(8);
+        let cwd = if cur_cwd.trim().is_empty() {
+            crate::config::default_home_dir()
+        } else {
+            expand_tilde(&cur_cwd)
+        };
+
+        let ipc_url = self.ipc_url();
+        let fleet_bin = self.fleet_bin_path();
+        let proxy_cfg = self.config.read().proxy.clone();
+        let prepared = prepare_command(
+            session_id,
+            &cur_name,
+            &cur_ws,
+            &orig_req.kind,
+            orig_req.command.as_deref(),
+            &merged_args,
+            &orig_req.env,
+            orig_req.inject_comms,
+            &proxy_cfg,
+            orig_req.use_proxy,
+            &ipc_url,
+            &self.ipc_token,
+            fleet_bin.as_deref(),
+        );
+
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .context("Failed to open native PTY for resume")?;
+
+        let mut cmd = CommandBuilder::new(&prepared.program);
+        for arg in &prepared.args {
+            cmd.arg(arg);
+        }
+        cmd.cwd(&cwd);
+        for key in &prepared.env_remove {
+            cmd.env_remove(key);
+        }
+        for (k, v) in &prepared.env {
+            cmd.env(k, v);
+        }
+
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .with_context(|| format!("Failed to resume '{}'", prepared.program))?;
+        drop(pair.slave);
+
+        let child_pid = child.process_id();
+        #[cfg(unix)]
+        let pgid = pair
+            .master
+            .process_group_leader()
+            .or_else(|| child_pid.map(|p| p as i32));
+        #[cfg(not(unix))]
+        let pgid: Option<i32> = None;
+
+        let reader = pair
+            .master
+            .try_clone_reader()
+            .context("Failed to clone PTY reader")?;
+        let writer = pair
+            .master
+            .take_writer()
+            .context("Failed to take PTY writer")?;
+        let writer = Arc::new(Mutex::new(writer));
+
+        let new_closed_flag = Arc::new(AtomicBool::new(false));
+        let now_ms = Utc::now().timestamp_millis();
+        let git_branch = detect_git_branch(&cwd);
+
+        let resume_banner = b"\r\n\x1b[2m\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80 \xe5\xb7\xb2\xe5\x8e\x9f\xe5\x9c\xb0\xe6\x81\xa2\xe5\xa4\x8d\xe8\xbf\x90\xe8\xa1\x8c \xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\x1b[0m\r\n";
+
+        let updated_info = {
+            let mut guard = rt.lock();
+            // Mark any previous thread's closed flag just in case
+            guard.closed.store(true, Ordering::Release);
+            guard.closed = new_closed_flag.clone();
+            guard.master = Some(pair.master);
+            guard.writer = Some(writer);
+            guard.child = Some(child);
+            guard.child_pid = child_pid;
+            guard.pgid = pgid;
+            guard.last_output_at = Instant::now();
+            guard.explicit_status_until = None;
+            guard.temp_files.extend(prepared.temp_files);
+            guard.orig_req.use_proxy = Some(prepared.proxy_enabled);
+            guard.replay_buf.extend(resume_banner.iter().copied());
+            while guard.replay_buf.len() > MAX_REPLAY_BYTES {
+                guard.replay_buf.pop_front();
+            }
+
+            guard.info.status = SessionStatus::Starting;
+            guard.info.exit_code = None;
+            guard.info.attention_reason = None;
+            guard.info.git_branch = git_branch;
+            guard.info.proxy_enabled = prepared.proxy_enabled;
+            guard.info.last_activity_at = now_ms;
+            guard.info.last_preview = format!("Resuming {}…", prepared.display_command);
+            guard.info.clone()
+        };
+
+        // Emit subtle divider into live terminal before new output streams in
+        self.sink.emit_pty_data(PtyDataEvent {
+            session_id: session_id.to_string(),
+            data_b64: BASE64.encode(resume_banner),
+        });
+        self.sink.emit_session_update(updated_info.clone());
+
+        self.spawn_io_threads(session_id, reader, rt, new_closed_flag)?;
+        Ok(updated_info)
     }
 
     fn ensure_unique_name(&self, desired: &str) -> String {

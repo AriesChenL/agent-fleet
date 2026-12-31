@@ -61,6 +61,24 @@ impl MessageBroker {
         self.messages.read().clone()
     }
 
+    pub fn restore_messages(&self, msgs: Vec<AgentMessage>) {
+        let mut history = self.messages.write();
+        *history = msgs
+            .into_iter()
+            .rev()
+            .take(MAX_MESSAGE_HISTORY)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+    }
+
+    pub fn recent_messages_for_snapshot(&self, max: usize) -> Vec<AgentMessage> {
+        let history = self.messages.read();
+        let start = history.len().saturating_sub(max);
+        history[start..].to_vec()
+    }
+
     pub fn read_inbox(&self, session_id: &str, mark_read: bool) -> Vec<AgentMessage> {
         let result = if mark_read {
             let mut inboxes = self.inboxes.write();

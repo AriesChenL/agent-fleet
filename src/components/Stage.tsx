@@ -58,6 +58,7 @@ interface StageProps {
   onRunProxyCheck: () => void;
   onDismissAttention: (sessionId: string) => void;
   onCloseSession: (id: string) => void;
+  onResumeSession: (id: string, extraArgs?: string[], useProxy?: boolean) => void;
   onRelaunchSession: (id: string, useProxy?: boolean) => void;
   onQuickLaunchPreset: (preset: AgentPreset, useProxy: boolean) => void;
   onLaunchFleet: (fleet: FleetTemplate, useProxy: boolean) => void;
@@ -107,6 +108,7 @@ export const Stage: React.FC<StageProps> = ({
   onRunProxyCheck,
   onDismissAttention,
   onCloseSession,
+  onResumeSession,
   onRelaunchSession,
   onQuickLaunchPreset,
   onLaunchFleet,
@@ -693,6 +695,9 @@ export const Stage: React.FC<StageProps> = ({
             onOpenProxySettings={() => onOpenLauncher('proxy')}
             onDismissAttention={() => onDismissAttention(session.id)}
             onClose={() => onCloseSession(session.id)}
+            onResume={(extraArgs, useProxy) =>
+              onResumeSession(session.id, extraArgs, useProxy)
+            }
             onRelaunch={(useProxy) => onRelaunchSession(session.id, useProxy)}
             onOpenQuickSend={onOpenQuickSend}
             onNotify={onNotify}

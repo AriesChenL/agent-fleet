@@ -60,6 +60,7 @@ interface TerminalPaneProps {
   onOpenProxySettings: () => void;
   onDismissAttention: () => void;
   onClose: () => void;
+  onResume: (extraArgs?: string[], useProxy?: boolean) => void;
   onRelaunch: (useProxy?: boolean) => void;
   onOpenQuickSend: (targetName: string) => void;
   onNotify: (msg: string) => void;
@@ -86,6 +87,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
   onOpenProxySettings,
   onDismissAttention,
   onClose,
+  onResume,
   onRelaunch,
   onOpenQuickSend,
   onNotify,
@@ -253,7 +255,10 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
 
   const handleRelaunchClick = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (session.status === 'exited' || e.shiftKey || confirmAction === 'relaunch') {
+    if (session.status === 'exited') {
+      setConfirmAction(null);
+      onResume([]);
+    } else if (e.shiftKey || confirmAction === 'relaunch') {
       setConfirmAction(null);
       onRelaunch();
     } else {
@@ -943,6 +948,48 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
         className="flex-1 min-h-0 w-full overflow-hidden"
         style={{ background: 'var(--hig-terminal-bg)' }}
       />
+
+      {/* Floating In-Place Resume Bar for Restored / Exited Sessions */}
+      {session.status === 'exited' && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          className="hig-overlay-surface hig-animate-bubble absolute left-1/2 -translate-x-1/2 bottom-3 z-20 px-3 py-1.5 rounded-full flex items-center gap-2 max-w-[92%]"
+        >
+          <span
+            className="text-[11px] truncate hidden @[420px]:inline"
+            style={{ color: 'var(--hig-label-secondary)' }}
+          >
+            会话未运行（已保留历史内容 · {session.proxy_enabled ? '带代理' : '直连'}）
+          </span>
+          {session.kind === 'claude' ? (
+            <>
+              <button
+                onClick={() => onResume(['--continue'])}
+                className="hig-primary-btn h-6 px-3 rounded-full text-white text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <History className="w-3 h-3" />
+                续接上次对话
+              </button>
+              <button
+                onClick={() => onResume([])}
+                className="hig-capsule h-6 px-2.5 text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                style={{ color: 'var(--hig-label-primary)' }}
+              >
+                <RotateCcw className="w-3 h-3" />
+                新开对话
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={() => onResume([])}
+              className="hig-primary-btn h-6 px-3 rounded-full text-white text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              原地恢复运行
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Floating Scroll-to-Bottom Pill when scrolled up — zero backdrop-filter over WebGL canvas */}
       {scrolledUp && (

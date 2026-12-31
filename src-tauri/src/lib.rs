@@ -7,12 +7,16 @@ pub mod pty_manager;
 
 use broker::{start_ipc_server, MessageBroker};
 use commands::AppState;
-use fleet_core::{AgentMessage, AppConfig, ProxyCheckResult, ProxyHealth, SessionInfo};
+use fleet_core::{
+    AgentMessage, AppConfig, ProxyCheckResult, ProxyHealth, SessionInfo, WorkspaceSnapshot,
+};
 use parking_lot::RwLock;
 use pty_manager::{EventSink, PtyDataEvent, PtyManager};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
+#[cfg(target_os = "macos")]
+use tauri::WindowEvent;
 use uuid::Uuid;
 
 struct TauriEventSink {
@@ -76,6 +80,16 @@ pub fn run() {
             let proxy_egress = Arc::new(RwLock::new(None));
             let pty = Arc::new(PtyManager::new(token, fleet_bin, cfg.clone(), sink.clone()));
             let broker = Arc::new(MessageBroker::new(pty.clone()));
+
+            // Restore previously saved workspace sessions, colored scrollback, layout, and recent messages
+            let restored_snap = config::load_workspace_snapshot();
+            let ui_layout = Arc::new(RwLock::new(restored_snap.ui.clone()));
+            if !restored_snap.sessions.is_empty() {
+                pty.restore_from_snapshots(restored_snap.sessions);
+            }
+            if !restored_snap.messages.is_empty() {
+                broker.restore_messages(restored_snap.messages);
+            }
 
             // Start the local IPC HTTP broker on loopback
             let pty_ipc = pty.clone();
@@ -177,18 +191,46 @@ pub fn run() {
                 }
             });
 
+            // Periodic background workspace snapshot (every 25s) so crashes/reboots never lose windows
+            let pty_snap = pty.clone();
+            let broker_snap = broker.clone();
+            let ui_snap = ui_layout.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut interval = tokio::time::interval(Duration::from_secs(25));
+                interval.tick().await; // skip immediate tick at t=0
+                loop {
+                    interval.tick().await;
+                    let pty_c = pty_snap.clone();
+                    let broker_c = broker_snap.clone();
+                    let ui_c = ui_snap.read().clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let snap = WorkspaceSnapshot {
+                            sessions: pty_c.snapshot_sessions(),
+                            messages: broker_c.recent_messages_for_snapshot(100),
+                            ui: ui_c,
+                            saved_at: chrono::Utc::now().timestamp_millis(),
+                        };
+                        let _ = config::save_workspace_snapshot(&snap);
+                    })
+                    .await;
+                }
+            });
+
             app.manage(AppState {
                 pty,
                 broker,
                 config: cfg,
                 proxy_health,
                 proxy_egress,
+                ui_layout,
             });
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_bootstrap_state,
+            commands::save_ui_layout,
+            commands::resume_session,
             commands::spawn_session,
             commands::launch_fleet,
             commands::write_pty,
@@ -215,12 +257,47 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Agent Fleet");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        // macOS native ergonomics: clicking the red close button hides the window while keeping
+        // all live CLI agents running in the background. Clicking the Dock icon reopens it instantly;
+        // pressing Cmd+Q saves the full workspace snapshot and cleanly shuts down all PTYs.
+        #[cfg(target_os = "macos")]
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::CloseRequested { api, .. },
+            ..
+        } => {
+            if let Some(win) = app_handle.get_webview_window(&label) {
+                api.prevent_close();
+                let _ = win.hide();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } => {
+            if !has_visible_windows {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+        }
+        RunEvent::Exit => {
             if let Some(state) = app_handle.try_state::<AppState>() {
+                // Save full workspace & terminal scrollback snapshot BEFORE terminating PTYs
+                let snap = WorkspaceSnapshot {
+                    sessions: state.pty.snapshot_sessions(),
+                    messages: state.broker.recent_messages_for_snapshot(100),
+                    ui: state.ui_layout.read().clone(),
+                    saved_at: chrono::Utc::now().timestamp_millis(),
+                };
+                let _ = config::save_workspace_snapshot(&snap);
                 state.pty.shutdown_all();
             }
         }
+        _ => {}
     });
 }
 
@@ -615,6 +692,77 @@ mod tests {
         assert_eq!(parsed.http_proxy, "http://127.0.0.1:7897");
         assert_eq!(parsed.https_proxy, "http://127.0.0.1:7897");
         assert_eq!(parsed.all_proxy, "socks5://127.0.0.1:7898");
+    }
+
+    #[tokio::test]
+    async fn workspace_snapshot_restores_and_resumes_in_place() {
+        let cfg = Arc::new(RwLock::new(config::default_config()));
+        let pty1 = Arc::new(PtyManager::new(
+            "snap-tok".into(),
+            None,
+            cfg.clone(),
+            Arc::new(NoopEventSink),
+        ));
+        let cwd = std::env::temp_dir().to_string_lossy().to_string();
+        let spawned = pty1
+            .spawn_session(SpawnSessionRequest {
+                name: "keep-me".into(),
+                workspace: "ProjectX".into(),
+                role: "".into(),
+                kind: AgentKind::Shell,
+                command: None,
+                args: vec![],
+                cwd,
+                env: HashMap::new(),
+                inject_comms: true,
+                initial_prompt: None,
+                use_proxy: Some(false),
+                cols: Some(80),
+                rows: Some(24),
+            })
+            .expect("spawn");
+
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let _ = pty1.write_pty(&spawned.id, b"echo SNAPSHOT_MARKER_42\r");
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if let Ok((_, lines)) = pty1.peek_lines(&spawned.id, 10) {
+                if lines.iter().any(|l| l.contains("SNAPSHOT_MARKER_42")) {
+                    break;
+                }
+            }
+        }
+
+        let snapshots = pty1.snapshot_sessions();
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(snapshots[0].info.id, spawned.id);
+        assert!(!snapshots[0].replay_b64.is_empty());
+        pty1.shutdown_all();
+
+        // Restore into a brand-new PtyManager (simulating app restart)
+        let pty2 = Arc::new(PtyManager::new(
+            "snap-tok-2".into(),
+            None,
+            cfg,
+            Arc::new(NoopEventSink),
+        ));
+        pty2.restore_from_snapshots(snapshots);
+        let restored_list = pty2.list_sessions();
+        assert_eq!(restored_list.len(), 1);
+        assert_eq!(restored_list[0].id, spawned.id);
+        assert_eq!(restored_list[0].workspace, "ProjectX");
+        assert_eq!(restored_list[0].status, fleet_core::SessionStatus::Exited);
+
+        // Resume IN-PLACE on the exact same session ID
+        let resumed = pty2
+            .resume_session(&spawned.id, vec![], None)
+            .expect("in-place resume");
+        assert_eq!(resumed.id, spawned.id);
+        assert_eq!(resumed.name, "keep-me");
+        let replay = pty2.get_replay_b64(&spawned.id).expect("replay preserved");
+        assert!(!replay.is_empty());
+
+        pty2.shutdown_all();
     }
 
     #[test]

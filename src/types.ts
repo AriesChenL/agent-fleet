@@ -173,10 +173,17 @@ export interface AppConfig {
   proxy: ProxyConfig;
 }
 
+export interface SavedUiLayout {
+  layout: string;
+  active_session_id: string | null;
+  slot_ids: string[];
+}
+
 export interface BootstrapState {
   sessions: SessionInfo[];
   messages: AgentMessage[];
   config: AppConfig;
+  ui_layout?: SavedUiLayout;
   proxy_health: ProxyHealth;
   proxy_egress: ProxyCheckResult | null;
   ipc_url: string;
