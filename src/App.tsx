@@ -75,6 +75,7 @@ export default function App() {
 
   const [layout, setLayout] = useState<LayoutMode>('focus');
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [activeGroup, setActiveGroup] = useState<string>('Default');
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [searchSessionId, setSearchSessionId] = useState<string | null>(null);
   const [slotIds, setSlotIds] = useState<string[]>([]);
@@ -262,6 +263,8 @@ export default function App() {
           const restoredSlots =
             savedUi?.slot_ids?.filter((id) => idSet.has(id)) ?? [];
           setActiveSessionId(restoredActive);
+          const restoredObj = boot.sessions.find((s) => s.id === restoredActive);
+          if (restoredObj?.workspace) setActiveGroup(restoredObj.workspace);
           setSlotIds(
             restoredSlots.length > 0
               ? restoredSlots.slice(0, 4)
@@ -456,11 +459,13 @@ export default function App() {
 
   const selectSession = useCallback(
     (id: string) => {
-      if (!sessions.some((s) => s.id === id)) {
+      const target = sessions.find((s) => s.id === id);
+      if (!target) {
         showToast('该会话已关闭');
         return;
       }
       setActiveSessionId(id);
+      if (target.workspace) setActiveGroup(target.workspace);
       if (layout === 'overview') {
         setLayout('focus');
       } else if (layout !== 'focus' && !visibleSessionIds.includes(id)) {
@@ -545,7 +550,8 @@ export default function App() {
       if (!trimmed) return;
       const existing = config.groups ?? ['Default'];
       if (existing.includes(trimmed)) {
-        showToast(`分组「${trimmed}」已存在`);
+        setActiveGroup(trimmed);
+        showToast(`已选中分组「${trimmed}」`);
         return;
       }
       const nextCfg: AppConfig = {
@@ -553,8 +559,9 @@ export default function App() {
         groups: [...existing, trimmed],
       };
       setConfig(nextCfg);
+      setActiveGroup(trimmed);
       fleetApi.saveConfig(nextCfg).catch(() => {});
-      showToast(`已创建分组「${trimmed}」`);
+      showToast(`已创建并选中分组「${trimmed}」，新会话将默认放入此分组`);
     },
     [config, showToast]
   );
@@ -564,6 +571,7 @@ export default function App() {
       try {
         const saved = await fleetApi.renameWorkspaceGroup(oldName, newName);
         setConfig(saved);
+        setActiveGroup((prev) => (prev === oldName ? newName : prev));
         showToast(`已将分组重命名为「${newName}」`);
       } catch (err) {
         showToast(`重命名分组失败: ${String(err)}`);
@@ -577,6 +585,7 @@ export default function App() {
       try {
         const saved = await fleetApi.deleteWorkspaceGroup(name);
         setConfig(saved);
+        setActiveGroup((prev) => (prev === name ? 'Default' : prev));
         showToast(`已删除分组「${name}」，组内会话已移至 Default`);
       } catch (err) {
         showToast(`删除分组失败: ${String(err)}`);
@@ -594,6 +603,7 @@ export default function App() {
           prev.some((s) => s.id === created.id) ? prev : [...prev, created]
         );
         setActiveSessionId(created.id);
+        setActiveGroup(created.workspace || 'Default');
         setSlotIds((prev) => [created.id, ...prev.filter((x) => x !== created.id)].slice(0, 4));
         if (layout === 'overview') setLayout('focus');
         requestAnimationFrame(() => terminalRegistry.focus(created.id));
@@ -608,7 +618,7 @@ export default function App() {
     async (preset: AgentPreset, useProxy = false, targetWorkspace?: string) => {
       const activeSession = sessions.find((s) => s.id === activeSessionId);
       const cwd = preset.default_cwd || activeSession?.cwd || config.default_cwd;
-      const workspace = targetWorkspace || activeSession?.workspace || 'Default';
+      const workspace = targetWorkspace || activeGroup || activeSession?.workspace || 'Default';
       await spawnSingle({
         name: preset.id,
         workspace,
@@ -623,14 +633,14 @@ export default function App() {
         use_proxy: useProxy,
       });
     },
-    [sessions, activeSessionId, config.default_cwd, spawnSingle]
+    [sessions, activeSessionId, activeGroup, config.default_cwd, spawnSingle]
   );
 
   const quickNewShell = useCallback(
     async (useProxy = false) => {
       const activeSession = sessions.find((s) => s.id === activeSessionId);
       const cwd = activeSession?.cwd || config.default_cwd;
-      const workspace = activeSession?.workspace || 'Default';
+      const workspace = activeGroup || activeSession?.workspace || 'Default';
       await spawnSingle({
         name: 'shell',
         workspace,
@@ -645,7 +655,7 @@ export default function App() {
         use_proxy: useProxy,
       });
     },
-    [sessions, activeSessionId, config.default_cwd, spawnSingle]
+    [sessions, activeSessionId, activeGroup, config.default_cwd, spawnSingle]
   );
 
   const promoteSession = useCallback(
@@ -1053,11 +1063,13 @@ export default function App() {
           open={sidebarOpen}
           sessions={sessions}
           groups={config.groups ?? ['Default']}
+          activeGroup={activeGroup}
           activeSessionId={activeSessionId}
           visibleSessionIds={visibleSessionIds}
           presets={config.presets}
           proxy={config.proxy}
           availableClis={availableClis}
+          onSelectGroup={setActiveGroup}
           onSelectSession={selectSession}
           onPinToSplit={pinToSplit}
           onCloseSession={closeSession}
@@ -1097,6 +1109,8 @@ export default function App() {
           checkingProxy={checkingProxy}
           onFocusSession={(id) => {
             setActiveSessionId(id);
+            const found = sessionsRef.current.find((s) => s.id === id);
+            if (found?.workspace) setActiveGroup(found.workspace);
             fleetApi.markSessionRead(id).catch(() => {});
           }}
           onCloseSearch={() => setSearchSessionId(null)}
@@ -1201,6 +1215,7 @@ export default function App() {
       <LaunchModal
         open={launcherState.open}
         initialTab={launcherState.tab}
+        defaultWorkspace={activeGroup}
         config={config}
         availableClis={availableClis}
         proxyCheck={proxyCheck}

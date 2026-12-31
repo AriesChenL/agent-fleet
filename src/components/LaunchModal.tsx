@@ -33,6 +33,7 @@ import { HigSegmentedControl, HigSwitch } from './HigControls';
 interface LaunchModalProps {
   open: boolean;
   initialTab: 'single' | 'fleet' | 'proxy' | 'presets';
+  defaultWorkspace: string;
   config: AppConfig;
   availableClis: Record<string, boolean>;
   proxyCheck: ProxyCheckResult | null;
@@ -80,6 +81,7 @@ const FONT_PRESETS: Array<{ label: string; value: string }> = [
 export const LaunchModal: React.FC<LaunchModalProps> = ({
   open,
   initialTab,
+  defaultWorkspace,
   config,
   availableClis,
   proxyCheck,
@@ -146,6 +148,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
   useEffect(() => {
     if (open) {
       setTab(initialTab);
+      setWorkspace(defaultWorkspace || 'Default');
       setCwd(config.default_cwd);
       setDefaultCwd(config.default_cwd);
       setFontSize(config.font_size);
@@ -161,6 +164,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
   }, [
     open,
     initialTab,
+    defaultWorkspace,
     config.default_cwd,
     config.font_size,
     config.font_family,
@@ -535,7 +539,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                     </div>
                     <div className="space-y-1">
                       <label className="text-[11px]" style={{ color: 'var(--hig-label-secondary)' }}>
-                        工作区分组（可选择或直接输新分组名）
+                        工作区分组（可点选或输新分组名）
                       </label>
                       <input
                         list="agent-fleet-groups-list"
@@ -549,6 +553,36 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                           <option key={g} value={g} />
                         ))}
                       </datalist>
+                      {(config.groups?.length ?? 0) > 1 && (
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {(config.groups ?? ['Default']).map((g) => {
+                            const selected = workspace.trim() === g;
+                            return (
+                              <button
+                                key={g}
+                                type="button"
+                                onClick={() => setWorkspace(g)}
+                                className="h-5 px-2 rounded-full text-[10.5px] font-medium transition-colors cursor-pointer"
+                                style={{
+                                  background: selected
+                                    ? 'var(--hig-blue-soft)'
+                                    : 'var(--hig-glass-pill)',
+                                  color: selected
+                                    ? 'var(--hig-blue)'
+                                    : 'var(--hig-label-secondary)',
+                                  border: `1px solid ${
+                                    selected
+                                      ? 'var(--hig-blue-border)'
+                                      : 'var(--hig-hairline)'
+                                  }`,
+                                }}
+                              >
+                                {g}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
 

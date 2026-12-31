@@ -30,11 +30,13 @@ interface SidebarProps {
   open: boolean;
   sessions: SessionInfo[];
   groups: string[];
+  activeGroup: string;
   activeSessionId: string | null;
   visibleSessionIds: string[];
   presets: AgentPreset[];
   proxy: ProxyConfig;
   availableClis: Record<string, boolean>;
+  onSelectGroup: (group: string) => void;
   onSelectSession: (id: string) => void;
   onPinToSplit: (id: string) => void;
   onCloseSession: (id: string) => void;
@@ -94,11 +96,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   open,
   sessions,
   groups,
+  activeGroup,
   activeSessionId,
   visibleSessionIds,
   presets,
   proxy,
   availableClis,
+  onSelectGroup,
   onSelectSession,
   onPinToSplit,
   onCloseSession,
@@ -135,7 +139,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [editingGroup, setEditingGroup] = useState<string | null>(null);
   const [editGroupName, setEditGroupName] = useState('');
   const [groupMenuTarget, setGroupMenuTarget] = useState<string | null>(null);
+  const [targetPickerOpen, setTargetPickerOpen] = useState(false);
   const groupMenuRef = useRef<HTMLDivElement | null>(null);
+  const targetPickerRef = useRef<HTMLDivElement | null>(null);
   const editRowRef = useRef<HTMLDivElement | null>(null);
   const editGroupRef = useRef<HTMLDivElement | null>(null);
   const newGroupRef = useRef<HTMLDivElement | null>(null);
@@ -168,6 +174,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
       window.removeEventListener('keydown', onKey);
     };
   }, [groupMenuTarget]);
+
+  useEffect(() => {
+    if (!targetPickerOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (targetPickerRef.current && !targetPickerRef.current.contains(e.target as Node)) {
+        setTargetPickerOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTargetPickerOpen(false);
+    };
+    window.addEventListener('mousedown', onOutside);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onOutside);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [targetPickerOpen]);
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -856,32 +880,77 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <div className="group/ws relative h-7 px-1.5 flex items-center justify-between gap-1">
-                    <button
-                      onClick={() => setCollapsed((prev) => ({ ...prev, [ws]: !prev[ws] }))}
-                      onDoubleClick={(e) => {
-                        e.stopPropagation();
-                        setEditingGroup(ws);
-                        setEditGroupName(ws);
-                        setCollapsed((prev) => ({ ...prev, [ws]: false }));
-                      }}
-                      title="单击折叠/展开，双击重命名分组"
-                      className="flex-1 h-full flex items-center gap-1 min-w-0 text-[11px] font-semibold tracking-[-0.01em] text-left cursor-pointer"
-                      style={{ color: isDropTarget ? 'var(--hig-blue)' : 'var(--hig-label-secondary)' }}
-                    >
-                      <ChevronRight
-                        className={`w-3 h-3 shrink-0 opacity-70 transition-transform duration-200 ${
-                          isCollapsed ? '' : 'rotate-90'
-                        }`}
-                      />
-                      <span className="truncate">{ws}</span>
-                      {hasHiddenAttention && (
-                        <span
-                          className="w-1.5 h-1.5 rounded-full hig-dot-attention shrink-0 ml-1"
-                          style={{ background: 'var(--hig-orange)' }}
+                  <div
+                    className="group/ws relative h-7 px-1.5 rounded-lg flex items-center justify-between gap-1 transition-colors"
+                    style={{
+                      background:
+                        activeGroup === ws && !isDropTarget
+                          ? 'var(--hig-blue-soft)'
+                          : 'transparent',
+                    }}
+                  >
+                    <div className="flex-1 h-full flex items-center gap-1 min-w-0">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCollapsed((prev) => ({ ...prev, [ws]: !prev[ws] }));
+                        }}
+                        title={isCollapsed ? '展开分组' : '折叠分组'}
+                        className="w-4 h-4 flex items-center justify-center rounded shrink-0 opacity-75 hover:opacity-100 cursor-pointer"
+                        style={{
+                          color:
+                            isDropTarget || activeGroup === ws
+                              ? 'var(--hig-blue)'
+                              : 'var(--hig-label-secondary)',
+                        }}
+                      >
+                        <ChevronRight
+                          className={`w-3 h-3 transition-transform duration-200 ${
+                            isCollapsed ? '' : 'rotate-90'
+                          }`}
                         />
-                      )}
-                    </button>
+                      </button>
+                      <button
+                        onClick={() => {
+                          onSelectGroup(ws);
+                          if (isCollapsed) {
+                            setCollapsed((prev) => ({ ...prev, [ws]: false }));
+                          }
+                        }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          setEditingGroup(ws);
+                          setEditGroupName(ws);
+                          setCollapsed((prev) => ({ ...prev, [ws]: false }));
+                        }}
+                        title={
+                          activeGroup === ws
+                            ? `当前目标分组「${ws}」（新建会话默认放入此处 · 双击重命名）`
+                            : `点击设为当前目标分组「${ws}」（双击重命名）`
+                        }
+                        className="flex-1 h-full flex items-center gap-1.5 min-w-0 text-[11px] font-semibold tracking-[-0.01em] text-left cursor-pointer"
+                        style={{
+                          color:
+                            isDropTarget || activeGroup === ws
+                              ? 'var(--hig-blue)'
+                              : 'var(--hig-label-secondary)',
+                        }}
+                      >
+                        <span className="truncate">{ws}</span>
+                        {activeGroup === ws && (
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ background: 'var(--hig-blue)' }}
+                          />
+                        )}
+                        {hasHiddenAttention && (
+                          <span
+                            className="w-1.5 h-1.5 rounded-full hig-dot-attention shrink-0 ml-0.5"
+                            style={{ background: 'var(--hig-orange)' }}
+                          />
+                        )}
+                      </button>
+                    </div>
 
                     {/* Count & Hover Action Stack: pure opacity crossfade inside fixed-size slot */}
                     <div className="relative h-5 min-w-[64px] flex items-center justify-end shrink-0">
@@ -1004,19 +1073,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="pt-0.5 space-y-0.5">
                     {items.length === 0 ? (
                       <div
-                        className="px-2.5 py-2 rounded-xl text-[11px] text-center border border-dashed"
+                        onClick={() => onSelectGroup(ws)}
+                        className="px-2.5 py-2 rounded-xl text-[11px] text-center border border-dashed cursor-pointer transition-colors"
                         style={{
-                          borderColor: isDropTarget
-                            ? 'var(--hig-blue-border)'
-                            : 'var(--hig-hairline)',
-                          color: isDropTarget
-                            ? 'var(--hig-blue)'
-                            : 'var(--hig-label-tertiary)',
+                          borderColor:
+                            isDropTarget || activeGroup === ws
+                              ? 'var(--hig-blue-border)'
+                              : 'var(--hig-hairline)',
+                          color:
+                            isDropTarget || activeGroup === ws
+                              ? 'var(--hig-blue)'
+                              : 'var(--hig-label-tertiary)',
                         }}
                       >
                         {isDropTarget
                           ? `松开即可移入「${ws}」`
-                          : '拖拽会话到此，或点右侧 + 新建'}
+                          : activeGroup === ws
+                          ? `已选中 · 底部新建将放入「${ws}」`
+                          : '点击选中此分组，或拖拽会话到此'}
                       </div>
                     ) : (
                       items.map(renderRow)
@@ -1060,9 +1134,69 @@ export const Sidebar: React.FC<SidebarProps> = ({
           }}
         >
           <div className="px-1 flex items-center justify-between text-[11px] gap-1.5">
-            <span className="font-medium" style={{ color: 'var(--hig-label-secondary)' }}>
-              一键拉起
-            </span>
+            <div ref={targetPickerRef} className="relative flex items-center gap-1 min-w-0">
+              <span
+                className="font-medium shrink-0"
+                style={{ color: 'var(--hig-label-secondary)' }}
+              >
+                拉起到
+              </span>
+              <button
+                onClick={() => setTargetPickerOpen((v) => !v)}
+                title={`当前新建会话的目标分组：${activeGroup}（点击快速切换）`}
+                className="h-5 px-1.5 rounded-md text-[10.5px] font-medium inline-flex items-center gap-1 max-w-[92px] cursor-pointer transition-colors"
+                style={{
+                  background:
+                    activeGroup !== 'Default'
+                      ? 'var(--hig-blue-soft)'
+                      : 'var(--hig-glass-pill)',
+                  color:
+                    activeGroup !== 'Default'
+                      ? 'var(--hig-blue)'
+                      : 'var(--hig-label-primary)',
+                  border: `1px solid ${
+                    activeGroup !== 'Default'
+                      ? 'var(--hig-blue-border)'
+                      : 'var(--hig-hairline)'
+                  }`,
+                }}
+              >
+                <span className="truncate">{activeGroup}</span>
+              </button>
+              {targetPickerOpen && (
+                <div
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className="absolute left-0 bottom-7 z-40 w-44 rounded-2xl hig-sheet p-1.5 space-y-0.5"
+                >
+                  <div
+                    className="px-2 py-1 text-[10px] font-medium"
+                    style={{ color: 'var(--hig-label-secondary)' }}
+                  >
+                    选择新会话目标分组
+                  </div>
+                  {allGroupNames.map((g) => (
+                    <button
+                      key={g}
+                      onClick={() => {
+                        onSelectGroup(g);
+                        setCollapsed((prev) => ({ ...prev, [g]: false }));
+                        setTargetPickerOpen(false);
+                      }}
+                      className="hig-menu-item w-full px-2 py-1.5 rounded-xl text-left flex items-center justify-between gap-2 text-[11.5px] cursor-pointer"
+                      style={{
+                        color:
+                          g === activeGroup
+                            ? 'var(--hig-blue)'
+                            : 'var(--hig-label-primary)',
+                      }}
+                    >
+                      <span className="truncate">{g}</span>
+                      {g === activeGroup && <Check className="w-3 h-3 shrink-0" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             <div className="flex items-center gap-1.5">
               <button
                 onClick={cycleProxyMode}
@@ -1127,8 +1261,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               return (
                 <button
                   key={preset.id}
-                  onClick={() => onQuickLaunchPreset(preset, willProxy)}
-                  title={`一键拉起 ${preset.label}（${willProxy ? '携带代理' : '直连'}）`}
+                  onClick={() => onQuickLaunchPreset(preset, willProxy, activeGroup)}
+                  title={`在「${activeGroup}」中一键拉起 ${preset.label}（${willProxy ? '携带代理' : '直连'}）`}
                   className="hig-capsule h-7 px-2.5 min-w-0 flex items-center justify-between gap-1 cursor-pointer"
                   style={{ color: 'var(--hig-label-primary)' }}
                 >
