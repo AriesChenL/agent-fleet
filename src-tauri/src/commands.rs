@@ -6,9 +6,9 @@ use crate::pty_manager::PtyManager;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use fleet_core::{
-    AgentKind, AgentMessage, AppConfig, PeekResponse, ProxyCheckResult, ProxyConfig, ProxyHealth,
-    ResourceMetrics, SendMessageRequest, SendMessageResponse, SessionInfo, SpawnSessionRequest,
-    StorageCleanupResult,
+    AgentKind, AgentMessage, AppConfig, DetectedProxy, PeekResponse, ProxyCheckResult, ProxyConfig,
+    ProxyHealth, ResourceMetrics, SendMessageRequest, SendMessageResponse, SessionInfo,
+    SpawnSessionRequest, StorageCleanupResult,
 };
 use parking_lot::RwLock;
 use serde::Serialize;
@@ -393,6 +393,13 @@ fn proxy_override_is_default_check(cfg: &ProxyConfig) -> bool {
     !cfg.http_proxy.trim().is_empty()
         || !cfg.https_proxy.trim().is_empty()
         || !cfg.all_proxy.trim().is_empty()
+}
+
+#[tauri::command]
+pub async fn detect_local_proxy() -> Result<DetectedProxy, String> {
+    tokio::task::spawn_blocking(config::detect_local_proxy)
+        .await
+        .map_err(|e| format!("Failed to detect local proxy: {}", e))
 }
 
 #[tauri::command]

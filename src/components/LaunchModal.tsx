@@ -106,6 +106,8 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
 
   // Proxy draft form
   const [proxyDraft, setProxyDraft] = useState<ProxyConfig>(config.proxy);
+  const [detectingProxy, setDetectingProxy] = useState(false);
+  const [detectHint, setDetectHint] = useState<string | null>(null);
 
   // Fleet override / builder (supports both Create & Edit!)
   const [fleetCwdOverride, setFleetCwdOverride] = useState('');
@@ -237,6 +239,39 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
     if (andCheck) {
       await onRunProxyCheck({ ...cleaned, enabled: true });
     }
+  };
+
+  const handleAutoDetectProxy = async () => {
+    setDetectingProxy(true);
+    setDetectHint(null);
+    try {
+      const res = await fleetApi.detectLocalProxy();
+      if (res.found) {
+        setProxyDraft((p) => ({
+          ...p,
+          http_proxy: res.http_proxy || p.http_proxy,
+          https_proxy: res.https_proxy || res.http_proxy || p.https_proxy,
+          all_proxy: res.all_proxy,
+        }));
+        setDetectHint(`已自动识别：${res.source}（记得点击保存生效）`);
+      } else {
+        setDetectHint(res.source || '未检测到运行中的本机代理，可手动填写或选下方模板');
+      }
+    } catch (err) {
+      setDetectHint(`探测失败：${String(err)}`);
+    } finally {
+      setDetectingProxy(false);
+    }
+  };
+
+  const applyProxyClientPreset = (http: string, socks: string, label: string) => {
+    setProxyDraft((p) => ({
+      ...p,
+      http_proxy: http,
+      https_proxy: http,
+      all_proxy: socks,
+    }));
+    setDetectHint(label ? `已填入 ${label} 默认端口（点击保存生效）` : '已清空代理端口');
   };
 
   const openNewFleetBuilder = () => {
@@ -973,21 +1008,78 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
             {tab === 'proxy' && (
               <div className="space-y-4">
                 <div
-                  className="p-3.5 rounded-2xl space-y-0.5"
+                  className="p-3.5 rounded-2xl space-y-2.5"
                   style={{
                     background: 'var(--hig-row-hover)',
                     border: '1px solid var(--hig-hairline)',
                   }}
                 >
-                  <div
-                    className="text-[13px] font-semibold"
-                    style={{ color: 'var(--hig-label-primary)' }}
-                  >
-                    按需代理配置（默认不自动携带）
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div
+                        className="text-[13px] font-semibold"
+                        style={{ color: 'var(--hig-label-primary)' }}
+                      >
+                        按需代理配置（默认不自动携带）
+                      </div>
+                      <div
+                        className="text-[11.5px]"
+                        style={{ color: 'var(--hig-label-secondary)' }}
+                      >
+                        自动读取系统代理或常见客户端端口，也可任意自定义；每次启动或按预设独立决定是否携带代理。
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={detectingProxy}
+                      onClick={() => void handleAutoDetectProxy()}
+                      className="hig-capsule h-7 px-3 text-[11.5px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-45"
+                      style={{ color: 'var(--hig-blue)' }}
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${detectingProxy ? 'animate-spin' : ''}`} />
+                      {detectingProxy ? '探测中…' : '自动探测本机代理'}
+                    </button>
                   </div>
-                  <div className="text-[11.5px]" style={{ color: 'var(--hig-label-secondary)' }}>
-                    这里保存你的代理端口；每次打开终端、一键拉起预设或启动编队时，由你自主选择「直连」或「携带代理」，也可在已打开终端标题栏一键切换。
+
+                  {/* Common Proxy Client Quick-Fill Presets */}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <span className="text-[10.5px]" style={{ color: 'var(--hig-label-tertiary)' }}>
+                      常见客户端模板：
+                    </span>
+                    {[
+                      { label: 'Clash Verge (7897)', http: 'http://127.0.0.1:7897', socks: 'socks5://127.0.0.1:7897' },
+                      { label: 'Clash (7890)', http: 'http://127.0.0.1:7890', socks: 'socks5://127.0.0.1:7890' },
+                      { label: 'Surge (6152/6153)', http: 'http://127.0.0.1:6152', socks: 'socks5://127.0.0.1:6153' },
+                      { label: 'V2Ray (10809/10808)', http: 'http://127.0.0.1:10809', socks: 'socks5://127.0.0.1:10808' },
+                    ].map((tpl) => (
+                      <button
+                        key={tpl.label}
+                        type="button"
+                        onClick={() => applyProxyClientPreset(tpl.http, tpl.socks, tpl.label)}
+                        className="hig-capsule h-6 px-2 text-[10.5px] sf-mono cursor-pointer"
+                        style={{ color: 'var(--hig-label-secondary)' }}
+                      >
+                        {tpl.label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => applyProxyClientPreset('', '', '')}
+                      className="hig-capsule h-6 px-2 text-[10.5px] cursor-pointer"
+                      style={{ color: 'var(--hig-label-tertiary)' }}
+                    >
+                      清空
+                    </button>
                   </div>
+
+                  {detectHint && (
+                    <div
+                      className="text-[11px] font-medium"
+                      style={{ color: 'var(--hig-blue)' }}
+                    >
+                      {detectHint}
+                    </div>
+                  )}
                 </div>
 
                 <div
@@ -1022,7 +1114,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                         onChange={(e) =>
                           setProxyDraft((p) => ({ ...p, http_proxy: e.target.value }))
                         }
-                        placeholder="http://127.0.0.1:7001"
+                        placeholder="例如 http://127.0.0.1:7890"
                         className="hig-input w-full h-8 px-2.5 rounded-lg text-[12px] sf-mono"
                       />
                     </div>
@@ -1039,7 +1131,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                         onChange={(e) =>
                           setProxyDraft((p) => ({ ...p, https_proxy: e.target.value }))
                         }
-                        placeholder="http://127.0.0.1:7001"
+                        placeholder="例如 http://127.0.0.1:7890"
                         className="hig-input w-full h-8 px-2.5 rounded-lg text-[12px] sf-mono"
                       />
                     </div>
@@ -1058,7 +1150,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                         onChange={(e) =>
                           setProxyDraft((p) => ({ ...p, all_proxy: e.target.value }))
                         }
-                        placeholder="socks5://127.0.0.1:7002"
+                        placeholder="例如 socks5://127.0.0.1:7890"
                         className="hig-input w-full h-8 px-2.5 rounded-lg text-[12px] sf-mono"
                       />
                     </div>

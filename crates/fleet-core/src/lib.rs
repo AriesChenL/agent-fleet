@@ -232,11 +232,11 @@ fn default_layout() -> String {
 pub struct ProxyConfig {
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default = "default_http_proxy")]
+    #[serde(default)]
     pub http_proxy: String,
-    #[serde(default = "default_http_proxy")]
+    #[serde(default)]
     pub https_proxy: String,
-    #[serde(default = "default_all_proxy")]
+    #[serde(default)]
     pub all_proxy: String,
     #[serde(default = "default_no_proxy")]
     pub no_proxy: String,
@@ -244,14 +244,6 @@ pub struct ProxyConfig {
     pub check_url: String,
     #[serde(default)]
     pub auto_check_on_startup: bool,
-}
-
-fn default_http_proxy() -> String {
-    "http://127.0.0.1:7001".to_string()
-}
-
-fn default_all_proxy() -> String {
-    "socks5://127.0.0.1:7002".to_string()
 }
 
 fn default_no_proxy() -> String {
@@ -266,14 +258,23 @@ impl Default for ProxyConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            http_proxy: default_http_proxy(),
-            https_proxy: default_http_proxy(),
-            all_proxy: default_all_proxy(),
+            http_proxy: String::new(),
+            https_proxy: String::new(),
+            all_proxy: String::new(),
             no_proxy: default_no_proxy(),
             check_url: default_check_url(),
             auto_check_on_startup: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetectedProxy {
+    pub found: bool,
+    pub source: String,
+    pub http_proxy: String,
+    pub https_proxy: String,
+    pub all_proxy: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

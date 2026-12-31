@@ -240,10 +240,15 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Real-Time Proxy Status & Diagnostics Capsule */}
         {(() => {
+          const proxyConfigured = Boolean(
+            proxy.http_proxy?.trim() || proxy.https_proxy?.trim() || proxy.all_proxy?.trim()
+          );
           const anyPortAlive = Boolean(proxyHealth?.http_alive || proxyHealth?.socks_alive);
           const egressOk = anyPortAlive && proxyCheck?.ok;
           const statusDotColor = checkingProxy
             ? 'var(--hig-blue)'
+            : !proxyConfigured
+            ? 'var(--hig-gray)'
             : egressOk
             ? 'var(--hig-green)'
             : anyPortAlive
@@ -251,6 +256,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             : 'var(--hig-orange)';
           const pillText = checkingProxy
             ? '检测出口…'
+            : !proxyConfigured
+            ? '未配置代理'
             : egressOk
             ? [proxyCheck?.country, proxyCheck?.ip].filter(Boolean).join(' · ') || '代理在线'
             : anyPortAlive
@@ -261,15 +268,19 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               onClick={() => onOpenLauncher('proxy')}
               title={
-                egressOk
+                !proxyConfigured
+                  ? '尚未配置本地代理 — 点击自动探测或手动填写端口'
+                  : egressOk
                   ? `本机代理在线 · 出口 ${proxyCheck?.ip ?? ''} (${[proxyCheck?.city, proxyCheck?.country].filter(Boolean).join(', ')}) · ${proxyCheck?.latency_ms}ms — 点击查看详情`
                   : anyPortAlive
-                  ? `本机代理端口监听中 (${proxy.http_proxy}) — 点击检测出口 IP`
-                  : `本机代理端口未监听 (${proxy.http_proxy || '未配置'}) — 点击配置代理`
+                  ? `本机代理端口监听中 (${proxy.http_proxy || proxy.https_proxy || proxy.all_proxy}) — 点击检测出口 IP`
+                  : `本机代理端口未监听 (${proxy.http_proxy || proxy.https_proxy || proxy.all_proxy}) — 点击配置代理`
               }
               className="hig-capsule h-8 px-2.5 text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer tabular"
               style={{
-                color: egressOk
+                color: !proxyConfigured
+                  ? 'var(--hig-label-secondary)'
+                  : egressOk
                   ? 'var(--hig-green)'
                   : anyPortAlive
                   ? 'var(--hig-label-primary)'
@@ -281,7 +292,9 @@ export const TopBar: React.FC<TopBarProps> = ({
               ) : (
                 <span className="relative flex items-center justify-center shrink-0">
                   <span
-                    className={`w-2 h-2 rounded-full ${anyPortAlive ? '' : 'hig-dot-attention'}`}
+                    className={`w-2 h-2 rounded-full ${
+                      proxyConfigured && !anyPortAlive ? 'hig-dot-attention' : ''
+                    }`}
                     style={{ background: statusDotColor }}
                   />
                 </span>

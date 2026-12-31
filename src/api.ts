@@ -6,6 +6,7 @@ import type {
   AgentMessage,
   AppConfig,
   BootstrapState,
+  DetectedProxy,
   PeekResponse,
   ProxyCheckResult,
   ProxyConfig,
@@ -136,6 +137,8 @@ export const fleetApi = {
 
   checkProxy: (proxyOverride?: ProxyConfig | null): Promise<ProxyCheckResult> =>
     invoke('check_proxy', { proxyOverride: proxyOverride ?? null }),
+
+  detectLocalProxy: (): Promise<DetectedProxy> => invoke('detect_local_proxy'),
 
   getResourceMetrics: (): Promise<ResourceMetrics> => invoke('get_resource_metrics'),
 

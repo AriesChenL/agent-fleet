@@ -5,6 +5,19 @@ All notable changes to **Agent Fleet** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-31
+
+### Added
+- **Light-Mode Apple Liquid Glass App Icon**: Designed a first-party macOS Squircle & Windows `.ico` emblem featuring a sapphire-cyan terminal chevron (`>_`) flanked by emerald and amber-gold translucent wingmen.
+- **Real-Time Memory & Storage Resource Monitor**: Added a TopBar monitor pill + Control-Center popover showing real OS RSS memory breakdown (app + per-session agent process trees + internal buffers), disk storage footprint (`Agent Fleet.app`, `~/.agent-fleet`, temp MCP configs), and one-click scrollback & stale cache cleanup.
+- **Editable Quick-Launch Presets with Per-Preset Proxy Defaults**: Every preset in Settings now supports 1-click `直连 / 带代理` toggling and full inline editing (CLI kind, label, command, args, default directory, proxy, comms bridge), synced across Sidebar, Group `+` menus, Welcome Stage, Spotlight, and New Session modal.
+- **Full `fleet` CLI & MCP Orchestration Suite**: Added `fleet spawn`, `close`, `relaunch`, `promote`, `move`, `rename`, `focus`, `wait`, `group ls|create|rename|delete`, `fleets`, `launch-fleet`, `presets`, `proxy status|check|on|off`, `stats`, and 8 new MCP tools (`spawn_session`, `close_session`, `move_session`, `rename_session`, `focus_session`, `wait_session`, `manage_groups`, `launch_fleet`) with live desktop UI sync.
+- **Cross-Platform Local Proxy Auto-Detection & Client Presets**: Replaced hardcoded default proxy ports with OS system proxy detection (`scutil --proxy` on macOS, Windows Internet Settings registry, shell env, and common local client port probing for Clash / Clash Verge / Surge / V2Ray / Shadowsocks / Sing-box) plus 1-click client templates in Proxy Settings.
+
+### Fixed
+- Eliminated TopBar brand/search capsule overlap across narrow & medium window widths and guarded header/card truncation across `TerminalPane`, `Stage`, and `Sidebar`.
+- Removed redundant default `role` tags across sidebar rows, inline rename, pane headers, overview cards, and launch forms.
+
 ## [0.2.1] - 2026-12-31
 
 ### Added

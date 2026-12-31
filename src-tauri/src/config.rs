@@ -1,7 +1,7 @@
 use chrono::Utc;
 use fleet_core::{
-    AgentKind, AgentPreset, AppConfig, FleetMemberTemplate, FleetTemplate, ProxyCheckResult,
-    ProxyConfig, ProxyHealth,
+    AgentKind, AgentPreset, AppConfig, DetectedProxy, FleetMemberTemplate, FleetTemplate,
+    ProxyCheckResult, ProxyConfig, ProxyHealth,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -213,6 +213,241 @@ fn probe_tcp_alive(host_port: &str, timeout_ms: u64) -> bool {
         }
     }
     false
+}
+
+/// Auto-detects the user's local proxy configuration cleanly across platforms:
+/// 1. OS system proxy (`scutil --proxy` on macOS, Internet Settings registry on Windows)
+/// 2. Inherited shell environment (`http_proxy` / `https_proxy` / `all_proxy`)
+/// 3. Fast loopback TCP probe of well-known local proxy clients (Clash, Clash Verge, Surge, V2Ray, etc.)
+pub fn detect_local_proxy() -> DetectedProxy {
+    // 1. OS System Proxy
+    if let Some(sys) = detect_os_system_proxy() {
+        return sys;
+    }
+
+    // 2. Environment variables
+    let env_http = std::env::var("http_proxy")
+        .or_else(|_| std::env::var("HTTP_PROXY"))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let env_https = std::env::var("https_proxy")
+        .or_else(|_| std::env::var("HTTPS_PROXY"))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let env_all = std::env::var("all_proxy")
+        .or_else(|_| std::env::var("ALL_PROXY"))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if !env_http.is_empty() || !env_https.is_empty() || !env_all.is_empty() {
+        let http = if !env_http.is_empty() {
+            env_http.clone()
+        } else {
+            env_https.clone()
+        };
+        let https = if !env_https.is_empty() {
+            env_https
+        } else {
+            http.clone()
+        };
+        return DetectedProxy {
+            found: true,
+            source: "环境变量".into(),
+            http_proxy: http,
+            https_proxy: https,
+            all_proxy: env_all,
+        };
+    }
+
+    // 3. Fast loopback TCP probe of common local proxy clients (120ms timeout each)
+    let candidates: &[(u16, u16, &str)] = &[
+        (7897, 7897, "Clash Verge / Mihomo (7897)"),
+        (7890, 7890, "Clash (7890)"),
+        (6152, 6153, "Surge (6152/6153)"),
+        (10809, 10808, "V2Ray / v2rayN (10809/10808)"),
+        (1087, 1086, "Shadowsocks (1087/1086)"),
+        (7001, 7002, "本机代理 (7001/7002)"),
+        (2080, 2080, "Sing-box / Nekoray (2080)"),
+    ];
+    for &(http_port, socks_port, label) in candidates {
+        let http_ok = probe_tcp_alive(&format!("127.0.0.1:{http_port}"), 120);
+        let socks_ok = if socks_port == http_port {
+            http_ok
+        } else {
+            probe_tcp_alive(&format!("127.0.0.1:{socks_port}"), 120)
+        };
+        if http_ok || socks_ok {
+            let http_url = if http_ok {
+                format!("http://127.0.0.1:{http_port}")
+            } else {
+                String::new()
+            };
+            let socks_url = if socks_ok {
+                format!("socks5://127.0.0.1:{socks_port}")
+            } else {
+                String::new()
+            };
+            return DetectedProxy {
+                found: true,
+                source: label.into(),
+                http_proxy: http_url.clone(),
+                https_proxy: http_url,
+                all_proxy: socks_url,
+            };
+        }
+    }
+
+    DetectedProxy {
+        found: false,
+        source: "未检测到运行中的本机代理".into(),
+        http_proxy: String::new(),
+        https_proxy: String::new(),
+        all_proxy: String::new(),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn detect_os_system_proxy() -> Option<DetectedProxy> {
+    let output = Command::new("scutil").arg("--proxy").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    parse_macos_scutil_proxy(&text)
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn parse_macos_scutil_proxy(text: &str) -> Option<DetectedProxy> {
+    let mut kv: HashMap<String, String> = HashMap::new();
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            kv.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+
+    let get_bool = |k: &str| kv.get(k).map(|v| v == "1").unwrap_or(false);
+    let make_url = |scheme: &str, host_k: &str, port_k: &str| -> String {
+        let host = kv.get(host_k).map(|s| s.as_str()).unwrap_or("");
+        let port = kv.get(port_k).map(|s| s.as_str()).unwrap_or("");
+        if !host.is_empty() && !port.is_empty() && port != "0" {
+            format!("{}://{}:{}", scheme, host, port)
+        } else {
+            String::new()
+        }
+    };
+
+    let http_proxy = if get_bool("HTTPEnable") {
+        make_url("http", "HTTPProxy", "HTTPPort")
+    } else {
+        String::new()
+    };
+    let https_proxy = if get_bool("HTTPSEnable") {
+        make_url("http", "HTTPSProxy", "HTTPSPort")
+    } else {
+        http_proxy.clone()
+    };
+    let all_proxy = if get_bool("SOCKSEnable") {
+        make_url("socks5", "SOCKSProxy", "SOCKSPort")
+    } else {
+        String::new()
+    };
+
+    if http_proxy.is_empty() && https_proxy.is_empty() && all_proxy.is_empty() {
+        return None;
+    }
+    Some(DetectedProxy {
+        found: true,
+        source: "macOS 系统代理".into(),
+        http_proxy: if http_proxy.is_empty() {
+            https_proxy.clone()
+        } else {
+            http_proxy
+        },
+        https_proxy,
+        all_proxy,
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn detect_os_system_proxy() -> Option<DetectedProxy> {
+    let output = Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut enabled = false;
+    let mut server = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("ProxyEnable") && trimmed.ends_with("0x1") {
+            enabled = true;
+        } else if trimmed.starts_with("ProxyServer") {
+            if let Some(val) = trimmed.split_whitespace().last() {
+                server = val.to_string();
+            }
+        }
+    }
+    if !enabled || server.is_empty() {
+        return None;
+    }
+
+    let mut http_proxy = String::new();
+    let mut https_proxy = String::new();
+    let mut all_proxy = String::new();
+
+    if server.contains('=') {
+        for part in server.split(';') {
+            if let Some((proto, addr)) = part.split_once('=') {
+                let addr = addr.trim();
+                match proto.trim().to_lowercase().as_str() {
+                    "http" => http_proxy = format!("http://{addr}"),
+                    "https" => https_proxy = format!("http://{addr}"),
+                    "socks" | "socks5" => all_proxy = format!("socks5://{addr}"),
+                    _ => {}
+                }
+            }
+        }
+    } else {
+        let url = if server.contains("://") {
+            server
+        } else {
+            format!("http://{server}")
+        };
+        http_proxy = url.clone();
+        https_proxy = url;
+    }
+
+    if http_proxy.is_empty() && https_proxy.is_empty() && all_proxy.is_empty() {
+        return None;
+    }
+    Some(DetectedProxy {
+        found: true,
+        source: "Windows 系统代理".into(),
+        http_proxy: if http_proxy.is_empty() {
+            https_proxy.clone()
+        } else {
+            http_proxy
+        },
+        https_proxy: if https_proxy.is_empty() {
+            http_proxy.clone()
+        } else {
+            https_proxy
+        },
+        all_proxy,
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn detect_os_system_proxy() -> Option<DetectedProxy> {
+    None
 }
 
 /// Fast local TCP port reachability probe for real-time proxy status awareness (zero external traffic).
@@ -427,7 +662,14 @@ pub fn load_config() -> AppConfig {
             return cfg;
         }
     }
-    let cfg = default_config();
+    let mut cfg = default_config();
+    // On first launch (no existing config.json), opportunistically detect local system/client proxy
+    let detected = detect_local_proxy();
+    if detected.found {
+        cfg.proxy.http_proxy = detected.http_proxy;
+        cfg.proxy.https_proxy = detected.https_proxy;
+        cfg.proxy.all_proxy = detected.all_proxy;
+    }
     let _ = save_config(&cfg);
     cfg
 }

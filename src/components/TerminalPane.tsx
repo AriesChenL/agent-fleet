@@ -111,6 +111,9 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
 
   const meta = AGENT_META[session.kind];
   const agentPresets = presets.filter((p) => p.kind !== 'shell');
+  const proxyConfigured = Boolean(
+    proxy.http_proxy?.trim() || proxy.https_proxy?.trim() || proxy.all_proxy?.trim()
+  );
   const anyPortAlive = Boolean(proxyHealth?.http_alive || proxyHealth?.socks_alive);
   const proxyBroken = session.proxy_enabled && !anyPortAlive;
   const proxyHealthy = session.proxy_enabled && anyPortAlive;
@@ -449,7 +452,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
                             : 'var(--hig-label-tertiary)',
                         }}
                       >
-                        {anyPortAlive ? ' · 代理就绪' : ' · 代理离线'}
+                        {anyPortAlive
+                          ? ' · 代理就绪'
+                          : proxyConfigured
+                          ? ' · 代理离线'
+                          : ''}
                       </span>
                     </>
                   )}
@@ -609,8 +616,17 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
                         )}
                       </>
                     ) : (
-                      <div style={{ color: 'var(--hig-orange)' }} className="text-[11px]">
-                        {anyPortAlive
+                      <div
+                        style={{
+                          color: proxyConfigured
+                            ? 'var(--hig-orange)'
+                            : 'var(--hig-label-secondary)',
+                        }}
+                        className="text-[11px]"
+                      >
+                        {!proxyConfigured
+                          ? '尚未配置本机代理，点击下方「代理设置」可一键自动探测'
+                          : anyPortAlive
                           ? proxyCheck?.error || '尚未检测出口 IP，点击下方刷新'
                           : '本地代理端口未监听，请确认代理客户端已启动'}
                       </div>

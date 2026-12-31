@@ -139,6 +139,14 @@ export interface ProxyHealth {
   checked_at: number;
 }
 
+export interface DetectedProxy {
+  found: boolean;
+  source: string;
+  http_proxy: string;
+  https_proxy: string;
+  all_proxy: string;
+}
+
 export interface ProxyCheckResult {
   ok: boolean;
   proxy_enabled: boolean;

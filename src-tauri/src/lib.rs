@@ -208,6 +208,7 @@ pub fn run() {
             commands::peek_session,
             commands::save_config,
             commands::check_proxy,
+            commands::detect_local_proxy,
             commands::get_resource_metrics,
             commands::cleanup_storage,
         ])
@@ -244,7 +245,10 @@ mod tests {
 
     #[test]
     fn proxy_injection_and_disable_work() {
-        let proxy = fleet_core::ProxyConfig::default();
+        let mut proxy = fleet_core::ProxyConfig::default();
+        proxy.http_proxy = "http://127.0.0.1:7890".into();
+        proxy.https_proxy = "http://127.0.0.1:7890".into();
+        proxy.all_proxy = "socks5://127.0.0.1:7891".into();
         // Default (use_proxy = None) must NOT inject proxy automatically
         let default_cmd = launcher::prepare_command(
             "sid-0",
@@ -283,15 +287,15 @@ mod tests {
         assert!(on_cmd.proxy_enabled);
         assert_eq!(
             on_cmd.env.get("http_proxy").map(|s| s.as_str()),
-            Some("http://127.0.0.1:7001")
+            Some("http://127.0.0.1:7890")
         );
         assert_eq!(
             on_cmd.env.get("HTTPS_PROXY").map(|s| s.as_str()),
-            Some("http://127.0.0.1:7001")
+            Some("http://127.0.0.1:7890")
         );
         assert_eq!(
             on_cmd.env.get("all_proxy").map(|s| s.as_str()),
-            Some("socks5://127.0.0.1:7002")
+            Some("socks5://127.0.0.1:7891")
         );
         assert!(on_cmd
             .env
@@ -589,6 +593,28 @@ mod tests {
         }
 
         drop(listener);
+    }
+
+    #[test]
+    fn macos_scutil_proxy_parser_extracts_ports() {
+        let sample = r#"
+<dictionary> {
+  HTTPEnable : 1
+  HTTPPort : 7897
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7897
+  HTTPSProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 7898
+  SOCKSProxy : 127.0.0.1
+}
+"#;
+        let parsed = config::parse_macos_scutil_proxy(sample).expect("should parse");
+        assert!(parsed.found);
+        assert_eq!(parsed.http_proxy, "http://127.0.0.1:7897");
+        assert_eq!(parsed.https_proxy, "http://127.0.0.1:7897");
+        assert_eq!(parsed.all_proxy, "socks5://127.0.0.1:7898");
     }
 
     #[test]

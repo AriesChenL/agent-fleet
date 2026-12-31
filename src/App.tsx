@@ -37,9 +37,9 @@ const FALLBACK_CONFIG: AppConfig = {
   line_height: 1.28,
   proxy: {
     enabled: false,
-    http_proxy: 'http://127.0.0.1:7001',
-    https_proxy: 'http://127.0.0.1:7001',
-    all_proxy: 'socks5://127.0.0.1:7002',
+    http_proxy: '',
+    https_proxy: '',
+    all_proxy: '',
     no_proxy: '127.0.0.1,localhost,::1',
     check_url: 'https://ipinfo.io/json',
     auto_check_on_startup: false,
