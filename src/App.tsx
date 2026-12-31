@@ -321,6 +321,33 @@ export default function App() {
           )
         )
           return;
+
+        if (
+          !register(
+            await fleetApi.onConfigUpdate((cfg) => {
+              setConfig(cfg);
+            })
+          )
+        )
+          return;
+
+        if (
+          !register(
+            await fleetApi.onFocusSession((sid) => {
+              setActiveSessionId(sid);
+              setSlotIds((prev) => {
+                if (prev.includes(sid)) return prev;
+                if (prev.length === 0) return [sid];
+                const next = [...prev];
+                next[0] = sid;
+                return next;
+              });
+              setLayout((curr) => (curr === 'overview' ? 'focus' : curr));
+              requestAnimationFrame(() => terminalRegistry.focus(sid));
+            })
+          )
+        )
+          return;
       } catch (err) {
         showToast(`初始化失败: ${String(err)}`);
       }

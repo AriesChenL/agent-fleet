@@ -36,6 +36,8 @@ pub trait EventSink: Send + Sync {
     fn emit_message(&self, msg: fleet_core::AgentMessage);
     fn emit_proxy_health(&self, health: fleet_core::ProxyHealth);
     fn emit_proxy_egress(&self, result: fleet_core::ProxyCheckResult);
+    fn emit_config_update(&self, config: AppConfig);
+    fn emit_focus_session(&self, session_id: String);
 }
 
 pub struct NoopEventSink;
@@ -46,6 +48,8 @@ impl EventSink for NoopEventSink {
     fn emit_message(&self, _msg: fleet_core::AgentMessage) {}
     fn emit_proxy_health(&self, _health: fleet_core::ProxyHealth) {}
     fn emit_proxy_egress(&self, _result: fleet_core::ProxyCheckResult) {}
+    fn emit_config_update(&self, _config: AppConfig) {}
+    fn emit_focus_session(&self, _session_id: String) {}
 }
 
 struct SessionRuntime {

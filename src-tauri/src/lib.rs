@@ -7,7 +7,7 @@ pub mod pty_manager;
 
 use broker::{start_ipc_server, MessageBroker};
 use commands::AppState;
-use fleet_core::{AgentMessage, ProxyCheckResult, ProxyHealth, SessionInfo};
+use fleet_core::{AgentMessage, AppConfig, ProxyCheckResult, ProxyHealth, SessionInfo};
 use parking_lot::RwLock;
 use pty_manager::{EventSink, PtyDataEvent, PtyManager};
 use std::sync::Arc;
@@ -43,6 +43,14 @@ impl EventSink for TauriEventSink {
     fn emit_proxy_egress(&self, result: ProxyCheckResult) {
         let _ = self.app.emit("fleet://proxy-egress", result);
     }
+
+    fn emit_config_update(&self, config: AppConfig) {
+        let _ = self.app.emit("fleet://config-update", config);
+    }
+
+    fn emit_focus_session(&self, session_id: String) {
+        let _ = self.app.emit("fleet://focus-session", session_id);
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -72,8 +80,13 @@ pub fn run() {
             // Start the local IPC HTTP broker on loopback
             let pty_ipc = pty.clone();
             let broker_ipc = broker.clone();
+            let cfg_ipc = cfg.clone();
+            let ph_ipc = proxy_health.clone();
+            let pe_ipc = proxy_egress.clone();
             tauri::async_runtime::block_on(async move {
-                if let Err(e) = start_ipc_server(pty_ipc, broker_ipc).await {
+                if let Err(e) =
+                    start_ipc_server(pty_ipc, broker_ipc, cfg_ipc, ph_ipc, pe_ipc).await
+                {
                     eprintln!("[agent-fleet] failed to start IPC server: {e:#}");
                 }
             });
@@ -311,9 +324,17 @@ mod tests {
     async fn pty_spawn_and_inter_agent_messaging_end_to_end() {
         let sink: Arc<dyn EventSink> = Arc::new(NoopEventSink);
         let cfg = Arc::new(RwLock::new(config::default_config()));
-        let pty = Arc::new(PtyManager::new("test-token".into(), None, cfg, sink));
+        let ph = Arc::new(RwLock::new(ProxyHealth {
+            http_addr: None,
+            http_alive: false,
+            socks_addr: None,
+            socks_alive: false,
+            checked_at: 0,
+        }));
+        let pe = Arc::new(RwLock::new(None));
+        let pty = Arc::new(PtyManager::new("test-token".into(), None, cfg.clone(), sink));
         let broker = Arc::new(MessageBroker::new(pty.clone()));
-        let addr = start_ipc_server(pty.clone(), broker.clone())
+        let addr = start_ipc_server(pty.clone(), broker.clone(), cfg, ph, pe)
             .await
             .expect("broker starts");
         assert_ne!(addr.port(), 0);

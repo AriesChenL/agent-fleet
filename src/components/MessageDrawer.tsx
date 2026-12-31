@@ -202,10 +202,12 @@ export const MessageDrawer: React.FC<MessageDrawerProps> = React.memo(({
                 color: 'var(--hig-label-primary)',
               }}
             >
-              <div>fleet ls</div>
+              <div>fleet ls [--group 后端]</div>
+              <div>fleet spawn codex --name review --group 后端 --proxy</div>
+              <div>fleet move {firstPeer} 后端 &amp;&amp; fleet group ls</div>
               <div>fleet send {firstPeer} "帮我审查一下这段改动"</div>
+              <div>fleet wait {firstPeer} --timeout 120</div>
               <div>fleet peek {firstPeer} --lines 30</div>
-              <div>fleet inbox</div>
             </div>
           </div>
         </div>

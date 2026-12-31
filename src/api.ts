@@ -169,4 +169,10 @@ export const fleetApi = {
 
   onProxyEgress: (cb: (res: ProxyCheckResult) => void): Promise<UnlistenFn> =>
     listen<ProxyCheckResult>('fleet://proxy-egress', (e) => cb(e.payload)),
+
+  onConfigUpdate: (cb: (cfg: AppConfig) => void): Promise<UnlistenFn> =>
+    listen<AppConfig>('fleet://config-update', (e) => cb(e.payload)),
+
+  onFocusSession: (cb: (sessionId: string) => void): Promise<UnlistenFn> =>
+    listen<string>('fleet://focus-session', (e) => cb(e.payload)),
 };
