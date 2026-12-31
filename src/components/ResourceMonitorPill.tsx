@@ -146,7 +146,7 @@ export const ResourceMonitorPill: React.FC<ResourceMonitorPillProps> = React.mem
             style={{ background: metrics ? pressureColor : 'var(--hig-gray)' }}
           />
           <Activity className="w-3.5 h-3.5 shrink-0 opacity-80" />
-          <span className="hidden lg:inline sf-mono text-[11px]">
+          <span className="hidden xl:inline sf-mono text-[11px] whitespace-nowrap">
             {metrics ? formatBytes(totalRss) : '监控'}
           </span>
         </button>

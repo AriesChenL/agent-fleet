@@ -1092,7 +1092,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   key={preset.id}
                   onClick={() => onQuickLaunchPreset(preset, launchWithProxy)}
                   title={`一键拉起 ${preset.label}（${launchWithProxy ? '携带代理' : '直连'}）`}
-                  className="hig-capsule h-7 px-2.5 flex items-center justify-between gap-1.5 cursor-pointer"
+                  className="hig-capsule h-7 px-2.5 min-w-0 flex items-center justify-between gap-1.5 cursor-pointer"
                   style={{ color: 'var(--hig-label-primary)' }}
                 >
                   <span className="flex items-center gap-1.5 min-w-0">

@@ -110,7 +110,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       }`}
     >
       {/* Leading: Sidebar Toggle + Brand + Telemetry + Attention Pill */}
-      <div data-tauri-drag-region className="flex items-center gap-2.5 min-w-0">
+      <div data-tauri-drag-region className="flex items-center gap-2 min-w-0 shrink-0 overflow-hidden">
         <button
           onClick={onToggleSidebar}
           title={`${sidebarOpen ? '收起' : '展开'}会话侧边栏 (${isMac ? '⌘B' : 'Sidebar'})`}
@@ -124,7 +124,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <PanelLeft className="w-3.5 h-3.5" />
         </button>
 
-        <div data-tauri-drag-region className="flex items-center gap-2 min-w-0">
+        <div data-tauri-drag-region className="flex items-center gap-2 min-w-0 shrink-0">
           <img
             src="/app-icon.png"
             alt="Agent Fleet"
@@ -134,14 +134,14 @@ export const TopBar: React.FC<TopBarProps> = ({
           />
           <span
             data-tauri-drag-region
-            className="text-[13.5px] font-semibold tracking-[-0.015em] shrink-0"
+            className="text-[13.5px] font-semibold tracking-[-0.015em] whitespace-nowrap shrink-0"
             style={{ color: 'var(--hig-label-primary)' }}
           >
             Agent Fleet
           </span>
           <span
             data-tauri-drag-region
-            className="text-[11.5px] tabular hidden sm:inline shrink-0"
+            className="text-[11.5px] tabular hidden xl:inline whitespace-nowrap shrink-0"
             style={{ color: 'var(--hig-label-secondary)' }}
           >
             {sessions.length} 会话
@@ -150,7 +150,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         {attentionSessions.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto max-w-[300px]">
+          <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
             <button
               onClick={onJumpAttention}
               title={`跳到下一个待处理窗口 (${isMac ? '⌘J' : 'Ctrl+Shift+J'})`}
@@ -167,7 +167,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               />
               <Bell className="w-3 h-3 shrink-0" />
               <span>{attentionSessions.length} 待处理</span>
-              <span className="opacity-70 sf-mono text-[10px]">
+              <span className="hidden 2xl:inline opacity-70 sf-mono text-[10px]">
                 {isMac ? '⌘J' : '⌃⇧J'}
               </span>
             </button>
@@ -175,7 +175,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               <button
                 key={s.id}
                 onClick={() => onSelectSession(s.id)}
-                className="hig-capsule h-7 px-2.5 text-[11.5px] truncate max-w-[120px] cursor-pointer"
+                className="hidden 2xl:inline-flex items-center hig-capsule h-7 px-2.5 text-[11.5px] truncate max-w-[110px] cursor-pointer"
                 style={{ color: 'var(--hig-label-primary)' }}
               >
                 {s.name}
@@ -185,18 +185,29 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {/* Center: Spotlight Search Capsule */}
-      <button
-        onClick={onOpenPalette}
-        className="hidden lg:flex items-center justify-between gap-3 w-64 xl:w-80 h-8 px-3 hig-capsule text-[12px] cursor-pointer"
-        style={{ color: 'var(--hig-label-secondary)' }}
-      >
-        <span className="flex items-center gap-2 truncate">
-          <Search className="w-3.5 h-3.5 shrink-0 opacity-65" />
-          <span className="truncate">搜索会话、分支、角色或操作…</span>
-        </span>
-        <span className="kbd shrink-0">{mod}K</span>
-      </button>
+      {/* Center: Fluid Spotlight Search Capsule (yields space cleanly, zero overlap at any width) */}
+      <div className="flex-1 min-w-0 flex items-center justify-center px-1">
+        <button
+          onClick={onOpenPalette}
+          title={`搜索会话、分支、角色或操作 (${mod}K)`}
+          className="hidden lg:flex items-center justify-between gap-2 w-full max-w-[280px] min-w-[130px] h-8 px-3 hig-capsule text-[12px] cursor-pointer"
+          style={{ color: 'var(--hig-label-secondary)' }}
+        >
+          <span className="flex items-center gap-2 min-w-0 truncate">
+            <Search className="w-3.5 h-3.5 shrink-0 opacity-65" />
+            <span className="truncate">搜索会话、分支、角色或操作…</span>
+          </span>
+          <span className="kbd shrink-0">{mod}K</span>
+        </button>
+        <button
+          onClick={onOpenPalette}
+          title={`搜索会话、分支、角色或操作 (${mod}K)`}
+          className="flex lg:hidden hig-capsule w-8 h-8 items-center justify-center shrink-0 cursor-pointer"
+          style={{ color: 'var(--hig-label-secondary)' }}
+        >
+          <Search className="w-3.5 h-3.5" />
+        </button>
+      </div>
 
       {/* Trailing: Gliding Layout Segmented Control + Proxy + Terminal + Fleet + New + Comms + Theme */}
       <div className="flex items-center gap-1.5 shrink-0">
@@ -276,7 +287,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </span>
               )}
               <Globe className="w-3.5 h-3.5 shrink-0 opacity-85" />
-              <span className="hidden xl:inline max-w-[140px] truncate">{pillText}</span>
+              <span className="hidden 2xl:inline max-w-[130px] truncate">{pillText}</span>
             </button>
           );
         })()}
@@ -297,7 +308,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             style={{ color: 'var(--hig-label-primary)' }}
           >
             <Terminal className="w-3.5 h-3.5 opacity-75" />
-            <span className="hidden sm:inline">终端</span>
+            <span className="hidden md:inline">终端</span>
             <ChevronDown
               className={`w-3 h-3 opacity-60 transition-transform duration-200 ${
                 shellMenuOpen ? 'rotate-180' : ''
@@ -364,7 +375,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           style={{ color: 'var(--hig-label-primary)' }}
         >
           <Rocket className="w-3.5 h-3.5" style={{ color: 'var(--hig-blue)' }} />
-          <span className="hidden sm:inline">编队</span>
+          <span className="hidden md:inline">编队</span>
         </button>
 
         {/* Primary Action Capsule */}
@@ -374,7 +385,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           className="hig-primary-btn h-8 px-3 rounded-full text-[12px] font-medium text-white inline-flex items-center gap-1 cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">新建</span>
+          <span className="hidden md:inline">新建</span>
         </button>
 
         {/* Comms Inspector Toggle */}

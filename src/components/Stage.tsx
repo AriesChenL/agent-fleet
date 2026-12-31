@@ -480,19 +480,21 @@ export const Stage: React.FC<StageProps> = ({
                       style={{ color: 'var(--hig-label-secondary)' }}
                     >
                       <span
-                        className="px-2 py-0 rounded-full"
+                        className="px-2 py-0 rounded-full truncate max-w-[110px]"
                         style={{ background: 'var(--hig-glass-pill)' }}
+                        title={s.workspace}
                       >
                         {s.workspace}
                       </span>
-                      {s.role && <span className="truncate">{s.role}</span>}
+                      {s.role && <span className="truncate max-w-[100px]">{s.role}</span>}
                       {s.git_branch && (
                         <span
-                          className="inline-flex items-center gap-0.5 sf-mono truncate"
+                          className="inline-flex items-center gap-0.5 sf-mono max-w-[130px]"
                           style={{ color: 'var(--hig-green)' }}
+                          title={s.git_branch}
                         >
                           <GitBranch className="w-3 h-3 shrink-0" />
-                          {s.git_branch}
+                          <span className="truncate">{s.git_branch}</span>
                         </span>
                       )}
                       {s.proxy_enabled && (

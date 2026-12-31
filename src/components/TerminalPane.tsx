@@ -281,7 +281,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
         }}
       >
         {/* Leading identity */}
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex-1 flex items-center gap-1.5 min-w-0 overflow-hidden">
           <span
             className="px-1.5 py-[1px] rounded-md text-[10px] sf-mono font-semibold shrink-0"
             style={{ background: meta.tint, color: meta.hex }}
@@ -297,7 +297,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
                 requestAnimationFrame(() => terminalRegistry.focus(e.target.value));
               }}
               onMouseDown={(e) => e.stopPropagation()}
-              className="hig-input hig-select rounded-lg px-2 py-0.5 text-[12px] font-medium max-w-[155px]"
+              className="hig-input hig-select rounded-lg px-2 py-0.5 text-[12px] font-medium min-w-0 max-w-[155px]"
             >
               {allSessions.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -342,14 +342,15 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
 
           {session.git_branch && (
             <span
-              className="hidden @[460px]:inline-flex items-center gap-1 text-[10.5px] sf-mono px-2 py-0.5 rounded-full shrink-0"
+              className="hidden @[460px]:inline-flex items-center gap-1 text-[10.5px] sf-mono px-2 py-0.5 rounded-full max-w-[115px] shrink-0"
               style={{
                 background: 'var(--hig-green-soft)',
                 color: 'var(--hig-green)',
               }}
+              title={session.git_branch}
             >
-              <GitBranch className="w-2.5 h-2.5" />
-              {session.git_branch}
+              <GitBranch className="w-2.5 h-2.5 shrink-0" />
+              <span className="truncate">{session.git_branch}</span>
             </span>
           )}
         </div>
