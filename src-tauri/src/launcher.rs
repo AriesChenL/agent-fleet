@@ -167,7 +167,7 @@ pub fn command_exists(program: &str, enriched_path: &str) -> bool {
 pub fn detect_available_clis(fleet_bin: Option<&Path>) -> HashMap<String, bool> {
     let path = build_enriched_path(fleet_bin);
     let mut map = HashMap::new();
-    for cmd in ["claude", "codex", "gemini", "agy"] {
+    for cmd in ["claude", "codex", "agy"] {
         map.insert(cmd.to_string(), command_exists(cmd, &path));
     }
     map

@@ -4,7 +4,7 @@
 
 ## 为什么做 Agent Fleet
 
-- **100% 保留原生 CLI、子代理与 Harness 工程**：每个窗口都运行真实原生 PTY（`claude`、`codex`、`agy`、`gemini` 或系统 Shell），不做降级封装，不改动 `~/.claude` 或原厂子代理系统。
+- **100% 保留原生 CLI、子代理与 Harness 工程**：每个窗口都运行真实原生 PTY（`claude`、`codex`、`agy` 反重力或普通 Shell），不做降级封装，不改动 `~/.claude` 或原厂子代理系统。
 - **用 Agent 自身原生能力互发消息（零侵入桥接）**：
   - 自动在每个会话注入轻量 Rust CLI（`fleet ls` / `fleet send` / `fleet peek` / `fleet inbox` / `fleet broadcast` / `fleet status`）与 `FLEET_*` 环境变量；
   - 启动 Claude Code 时通过临时 `--mcp-config` 增量注入原生 MCP 工具（`list_sessions`、`send_message`、`broadcast_message`、`peek_session`、`read_inbox`）；

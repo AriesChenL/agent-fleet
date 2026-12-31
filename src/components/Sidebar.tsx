@@ -707,7 +707,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span className="flex items-center gap-1.5 min-w-0">
                     <Plus className="w-3 h-3 shrink-0 opacity-60" />
                     <span className="text-[11.5px] font-medium truncate">
-                      {preset.label.replace(' Code', '').replace(' CLI', '')}
+                      {preset.label}
                     </span>
                   </span>
                   <span

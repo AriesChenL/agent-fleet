@@ -44,7 +44,7 @@ interface LaunchModalProps {
   onRunProxyCheck: (override?: ProxyConfig) => Promise<void>;
 }
 
-const KINDS: AgentKind[] = ['claude', 'codex', 'agy', 'gemini', 'shell', 'custom'];
+const KINDS: AgentKind[] = ['claude', 'codex', 'agy', 'shell'];
 
 export const LaunchModal: React.FC<LaunchModalProps> = ({
   open,
@@ -342,7 +342,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                   >
                     原生 CLI 类型
                   </label>
-                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {KINDS.map((k) => {
                       const meta = AGENT_META[k];
                       const active = kind === k;
@@ -358,7 +358,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                             border: `1px solid ${active ? meta.hex : 'var(--hig-hairline)'}`,
                           }}
                         >
-                          {meta.label.split(' ')[0]}
+                          {meta.label}
                         </button>
                       );
                     })}
@@ -757,7 +757,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                           >
                             {KINDS.map((k) => (
                               <option key={k} value={k}>
-                                {k}
+                                {AGENT_META[k].label}
                               </option>
                             ))}
                           </select>
@@ -1279,7 +1279,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                       >
                         {KINDS.map((k) => (
                           <option key={k} value={k}>
-                            {k}
+                            {AGENT_META[k].label}
                           </option>
                         ))}
                       </select>

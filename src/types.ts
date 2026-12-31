@@ -187,7 +187,7 @@ export const AGENT_META: Record<
     tint: 'var(--hig-agent-codex-tint)',
   },
   agy: {
-    label: 'Agy',
+    label: '反重力',
     short: 'AGY',
     hex: 'var(--hig-agent-agy)',
     tint: 'var(--hig-agent-agy-tint)',
@@ -199,7 +199,7 @@ export const AGENT_META: Record<
     tint: 'var(--hig-agent-gemini-tint)',
   },
   shell: {
-    label: 'Shell',
+    label: '普通 Shell',
     short: 'SH',
     hex: 'var(--hig-agent-shell)',
     tint: 'var(--hig-agent-shell-tint)',

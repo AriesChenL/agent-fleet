@@ -182,7 +182,7 @@ export const Stage: React.FC<StageProps> = ({
               className="text-[13.5px] leading-relaxed max-w-2xl"
               style={{ color: 'var(--hig-label-secondary)' }}
             >
-              每个窗口都是真实的原生 PTY（Claude Code、Codex、Agy、Gemini 或系统 Shell），自动挂载零侵入的{' '}
+              每个窗口都是真实的原生 PTY（Claude Code、Codex、反重力或普通 Shell），自动挂载零侵入的{' '}
               <code
                 className="px-1.5 py-0.5 rounded-md sf-mono text-[12px]"
                 style={{ background: 'var(--hig-glass-pill)', color: 'var(--hig-label-primary)' }}
@@ -279,7 +279,7 @@ export const Stage: React.FC<StageProps> = ({
             >
               单个原生 CLI
             </h2>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               {presets.map((preset, idx) => {
                 const meta = AGENT_META[preset.kind];
                 return (

@@ -39,19 +39,8 @@ pub fn default_config() -> AppConfig {
             inject_comms: true,
         },
         AgentPreset {
-            id: "claude-auto".into(),
-            label: "Claude (Skip Perms)".into(),
-            kind: AgentKind::Claude,
-            command: "claude".into(),
-            args: vec!["--dangerously-skip-permissions".into()],
-            role: "自主执行".into(),
-            default_cwd: None,
-            env: HashMap::new(),
-            inject_comms: true,
-        },
-        AgentPreset {
             id: "codex".into(),
-            label: "Codex CLI".into(),
+            label: "Codex".into(),
             kind: AgentKind::Codex,
             command: "codex".into(),
             args: vec![],
@@ -62,7 +51,7 @@ pub fn default_config() -> AppConfig {
         },
         AgentPreset {
             id: "agy".into(),
-            label: "Antigravity (agy)".into(),
+            label: "反重力".into(),
             kind: AgentKind::Agy,
             command: "agy".into(),
             args: vec![],
@@ -72,19 +61,8 @@ pub fn default_config() -> AppConfig {
             inject_comms: true,
         },
         AgentPreset {
-            id: "gemini".into(),
-            label: "Gemini CLI".into(),
-            kind: AgentKind::Gemini,
-            command: "gemini".into(),
-            args: vec![],
-            role: "调研 / 分析".into(),
-            default_cwd: None,
-            env: HashMap::new(),
-            inject_comms: true,
-        },
-        AgentPreset {
             id: "shell".into(),
-            label: "Native Shell".into(),
+            label: "普通 Shell".into(),
             kind: AgentKind::Shell,
             command: AgentKind::Shell.default_command().into(),
             args: vec![],
@@ -130,7 +108,7 @@ pub fn default_config() -> AppConfig {
         FleetTemplate {
             id: "fullstack-trio".into(),
             name: "全栈三人编队".into(),
-            description: "后端 Claude + 前端 Claude + 调研/测试 Agy，四屏或分屏随时切换协作。".into(),
+            description: "后端 Claude + 前端 Claude + 反重力联调测试，分屏或四屏随时切换协作。".into(),
             workspace: "Fullstack".into(),
             layout: "grid4".into(),
             members: vec![
@@ -379,7 +357,25 @@ pub fn check_proxy(cfg: &ProxyConfig) -> ProxyCheckResult {
 pub fn load_config() -> AppConfig {
     let path = config_file_path();
     if let Ok(content) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&content) {
+        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&content) {
+            // Migrate old v0.1.0 default preset list (which included gemini/claude-auto) cleanly
+            let has_old_defaults = cfg
+                .presets
+                .iter()
+                .any(|p| p.id == "gemini" || p.id == "claude-auto" || p.label == "Native Shell");
+            if has_old_defaults {
+                let mut migrated = default_config().presets;
+                for p in cfg.presets {
+                    if !matches!(
+                        p.id.as_str(),
+                        "claude" | "claude-auto" | "codex" | "agy" | "gemini" | "shell"
+                    ) {
+                        migrated.push(p);
+                    }
+                }
+                cfg.presets = migrated;
+                let _ = save_config(&cfg);
+            }
             return cfg;
         }
     }
