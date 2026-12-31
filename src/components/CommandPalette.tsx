@@ -111,7 +111,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(({
       list.push({
         id: `session:${s.id}`,
         group: isAtt ? '待处理会话' : '活跃会话',
-        title: `@${s.name}${s.role ? ` · ${s.role}` : ''}`,
+        title: `@${s.name}`,
         subtitle: `${s.workspace} · ${s.git_branch ? `${s.git_branch} · ` : ''}${s.cwd}`,
         badge: isAtt ? '待处理' : meta.short,
         attention: isAtt,
@@ -361,7 +361,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(({
                 execute(items[selectedIdx]);
               }
             }}
-            placeholder="Spotlight 搜索会话、分支、角色、编队或操作…"
+            placeholder="Spotlight 搜索会话、分组、分支、编队或操作…"
             className="flex-1 bg-transparent text-[15px] outline-none tracking-[-0.01em]"
             style={{ color: 'var(--hig-label-primary)' }}
           />

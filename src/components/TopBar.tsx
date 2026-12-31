@@ -189,19 +189,19 @@ export const TopBar: React.FC<TopBarProps> = ({
       <div className="flex-1 min-w-0 flex items-center justify-center px-1">
         <button
           onClick={onOpenPalette}
-          title={`搜索会话、分支、角色或操作 (${mod}K)`}
+          title={`搜索会话、分组、分支或操作 (${mod}K)`}
           className="hidden lg:flex items-center justify-between gap-2 w-full max-w-[280px] min-w-[130px] h-8 px-3 hig-capsule text-[12px] cursor-pointer"
           style={{ color: 'var(--hig-label-secondary)' }}
         >
           <span className="flex items-center gap-2 min-w-0 truncate">
             <Search className="w-3.5 h-3.5 shrink-0 opacity-65" />
-            <span className="truncate">搜索会话、分支、角色或操作…</span>
+            <span className="truncate">搜索会话、分组、分支或操作…</span>
           </span>
           <span className="kbd shrink-0">{mod}K</span>
         </button>
         <button
           onClick={onOpenPalette}
-          title={`搜索会话、分支、角色或操作 (${mod}K)`}
+          title={`搜索会话、分组、分支或操作 (${mod}K)`}
           className="flex lg:hidden hig-capsule w-8 h-8 items-center justify-center shrink-0 cursor-pointer"
           style={{ color: 'var(--hig-label-secondary)' }}
         >

@@ -530,7 +530,7 @@ export default function App() {
       await spawnSingle({
         name: preset.id,
         workspace,
-        role: preset.role,
+        role: '',
         kind: preset.kind,
         command: preset.command,
         args: preset.args,
@@ -552,7 +552,7 @@ export default function App() {
       await spawnSingle({
         name: 'shell',
         workspace,
-        role: '终端',
+        role: '',
         kind: 'shell',
         command: null,
         args: [],

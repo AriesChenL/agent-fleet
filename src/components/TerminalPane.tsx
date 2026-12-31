@@ -323,17 +323,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
             </button>
           )}
 
-          {session.role && (
-            <span
-              className="text-[11.5px] truncate hidden @[540px]:inline"
-              style={{ color: 'var(--hig-label-secondary)' }}
-            >
-              {session.role}
-            </span>
-          )}
-
           <span
-            className="text-[11px] sf-mono truncate hidden @[680px]:inline"
+            className="text-[11px] sf-mono truncate hidden @[600px]:inline"
             style={{ color: 'var(--hig-label-tertiary)' }}
             title={session.cwd}
           >
@@ -725,7 +716,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
                             kind: p.kind,
                             command: p.command,
                             args: p.args,
-                            role: p.role,
+                            role: '',
                             injectComms: p.inject_comms,
                           });
                         }}
@@ -760,7 +751,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
                         kind: 'claude',
                         command: 'claude',
                         args: ['--continue'],
-                        role: '主开发',
+                        role: '',
                         injectComms: true,
                       });
                     }}

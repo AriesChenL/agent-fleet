@@ -96,7 +96,6 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
   // Single agent form
   const [kind, setKind] = useState<AgentKind>('claude');
   const [name, setName] = useState('dev-claude');
-  const [role, setRole] = useState('主力开发');
   const [workspace, setWorkspace] = useState('Default');
   const [command, setCommand] = useState('claude');
   const [argsText, setArgsText] = useState('');
@@ -130,7 +129,6 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
   const [newPresetLabel, setNewPresetLabel] = useState('');
   const [newPresetCmd, setNewPresetCmd] = useState('claude');
   const [newPresetArgs, setNewPresetArgs] = useState('');
-  const [newPresetRole, setNewPresetRole] = useState('');
 
   useEffect(() => {
     if (open) {
@@ -193,7 +191,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
     await onSpawnSingle({
       name: name.trim() || `${kind}-agent`,
       workspace: workspace.trim() || 'Default',
-      role: role.trim(),
+      role: '',
       kind,
       command: command.trim() || null,
       args,
@@ -230,7 +228,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
     setNewFleetMembers([
       {
         name: 'dev-claude',
-        role: '主开发',
+        role: '',
         kind: 'claude',
         command: null,
         args: [],
@@ -241,7 +239,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
       },
       {
         name: 'review-codex',
-        role: '审查',
+        role: '',
         kind: 'codex',
         command: null,
         args: [],
@@ -302,7 +300,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
       kind: newPresetKind,
       command: newPresetCmd.trim(),
       args: newPresetArgs.trim().split(/\s+/).filter(Boolean),
-      role: newPresetRole.trim() || '自定义',
+      role: '',
       default_cwd: null,
       env: {},
       inject_comms: true,
@@ -314,7 +312,6 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
     setAddingPreset(false);
     setNewPresetLabel('');
     setNewPresetArgs('');
-    setNewPresetRole('');
   };
 
   const deletePreset = async (id: string) => {
@@ -418,7 +415,7 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                     border: '1px solid var(--hig-hairline)',
                   }}
                 >
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <label className="text-[11px]" style={{ color: 'var(--hig-label-secondary)' }}>
                         会话名（@标识）
@@ -428,17 +425,6 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                         onChange={(e) => setName(e.target.value)}
                         placeholder="backend-claude"
                         className="hig-input w-full h-8 px-2.5 rounded-lg text-[12px] sf-mono"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px]" style={{ color: 'var(--hig-label-secondary)' }}>
-                        角色标签
-                      </label>
-                      <input
-                        value={role}
-                        onChange={(e) => setRole(e.target.value)}
-                        placeholder="后端 / 审查 / 调研"
-                        className="hig-input w-full h-8 px-2.5 rounded-lg text-[12px]"
                       />
                     </div>
                     <div className="space-y-1">
@@ -821,19 +807,9 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                               setNewFleetMembers(next);
                             }}
                             placeholder="会话名"
-                            className="hig-input col-span-3 h-7 px-2 rounded-lg text-[11px] sf-mono"
+                            className="hig-input col-span-4 h-7 px-2 rounded-lg text-[11px] sf-mono"
                           />
-                          <input
-                            value={m.role}
-                            onChange={(e) => {
-                              const next = [...newFleetMembers];
-                              next[idx] = { ...m, role: e.target.value };
-                              setNewFleetMembers(next);
-                            }}
-                            placeholder="角色"
-                            className="hig-input col-span-2 h-7 px-2 rounded-lg text-[11px]"
-                          />
-                          <div className="col-span-4 flex gap-1">
+                          <div className="col-span-5 flex gap-1">
                             <input
                               value={m.cwd}
                               onChange={(e) => {

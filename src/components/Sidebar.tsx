@@ -120,7 +120,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Session inline editing
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
-  const [editRole, setEditRole] = useState('');
   const [editWorkspace, setEditWorkspace] = useState('');
   const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null);
 
@@ -238,7 +237,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     e.stopPropagation();
     setEditingId(s.id);
     setEditName(s.name);
-    setEditRole(s.role);
     setEditWorkspace(s.workspace);
   };
 
@@ -251,7 +249,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (!editingId) return;
     onRenameSession(editingId, {
       name: editName,
-      role: editRole,
       workspace: editWorkspace,
     });
     setEditingId(null);
@@ -278,8 +275,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   // Keep latest draft values in a ref so click-outside listeners never re-register per keystroke
-  const editDraftRef = useRef({ editName, editRole, editWorkspace, editGroupName });
-  editDraftRef.current = { editName, editRole, editWorkspace, editGroupName };
+  const editDraftRef = useRef({ editName, editWorkspace, editGroupName });
+  editDraftRef.current = { editName, editWorkspace, editGroupName };
 
   // Click anywhere outside inline session rename -> auto-save & exit edit mode
   useEffect(() => {
@@ -289,7 +286,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         const d = editDraftRef.current;
         onRenameSession(editingId, {
           name: d.editName,
-          role: d.editRole,
           workspace: d.editWorkspace,
         });
         setEditingId(null);
@@ -390,33 +386,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
               if (e.key === 'Escape') cancelEdit();
             }}
           />
-          <div className="flex gap-1.5">
-            <input
-              value={editRole}
-              onChange={(e) => setEditRole(e.target.value)}
-              placeholder="角色"
-              className="hig-input w-1/2 h-7 px-2 text-[11px] rounded-lg"
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitEdit();
-                if (e.key === 'Escape') cancelEdit();
-              }}
-            />
-            <select
-              value={editWorkspace}
-              onChange={(e) => setEditWorkspace(e.target.value)}
-              className="hig-input hig-select w-1/2 h-7 px-2 text-[11px] rounded-lg"
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitEdit();
-                if (e.key === 'Escape') cancelEdit();
-              }}
-            >
-              {allGroupNames.map((g) => (
-                <option key={g} value={g}>
-                  {g}
-                </option>
-              ))}
-            </select>
-          </div>
+          <select
+            value={editWorkspace}
+            onChange={(e) => setEditWorkspace(e.target.value)}
+            className="hig-input hig-select w-full h-7 px-2 text-[11px] rounded-lg"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitEdit();
+              if (e.key === 'Escape') cancelEdit();
+            }}
+          >
+            {allGroupNames.map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
+          </select>
           <div className="flex justify-end gap-1.5">
             <button
               onClick={cancelEdit}
@@ -613,8 +597,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className="mt-1 pl-4 flex items-center gap-1.5 text-[11px] min-w-0"
             style={{ color: 'var(--hig-label-secondary)' }}
           >
-            {s.role && <span className="truncate max-w-[78px] shrink-0">{s.role}</span>}
-            {s.role && <span className="opacity-40">·</span>}
             <span className="sf-mono text-[10.5px] truncate" title={s.cwd}>
               {basename(s.cwd)}
             </span>

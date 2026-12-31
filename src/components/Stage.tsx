@@ -486,7 +486,6 @@ export const Stage: React.FC<StageProps> = ({
                       >
                         {s.workspace}
                       </span>
-                      {s.role && <span className="truncate max-w-[100px]">{s.role}</span>}
                       {s.git_branch && (
                         <span
                           className="inline-flex items-center gap-0.5 sf-mono max-w-[130px]"
