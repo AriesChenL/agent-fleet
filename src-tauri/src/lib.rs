@@ -6,6 +6,7 @@ pub mod config;
 pub mod launcher;
 pub mod metrics;
 pub mod pty_manager;
+pub mod quota;
 
 use broker::{start_ipc_server, MessageBroker};
 use browser_manager::BrowserManager;
@@ -81,6 +82,7 @@ pub fn run() {
             };
             let proxy_health = Arc::new(RwLock::new(initial_health));
             let proxy_egress = Arc::new(RwLock::new(None));
+            let quota_cache = Arc::new(RwLock::new(None));
             let pty = Arc::new(PtyManager::new(token, fleet_bin, cfg.clone(), sink.clone()));
             let broker = Arc::new(MessageBroker::new(pty.clone()));
             let browser = Arc::new(BrowserManager::new(cfg.clone()));
@@ -229,6 +231,7 @@ pub fn run() {
                 config: cfg,
                 proxy_health,
                 proxy_egress,
+                quota_cache,
                 ui_layout,
             });
 
@@ -261,6 +264,7 @@ pub fn run() {
             commands::detect_local_proxy,
             commands::get_resource_metrics,
             commands::cleanup_storage,
+            commands::get_agent_quotas,
             commands::browser_get_state,
             commands::browser_set_panel_open,
             commands::browser_sync_bounds,
@@ -891,5 +895,24 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings
             browser_manager::normalize_url("github.com"),
             "https://github.com"
         );
+    }
+
+    #[test]
+    fn quota_parsers_extract_agy_and_codex_windows() {
+        let agy_sample = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.859,"reset_time":"2027-01-04T03:00:47Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.9,"reset_time":"2026-12-31T13:00:37Z"}]}]}}}"#;
+        let agy_wins = quota::parse_agy_usage_json(agy_sample).expect("parse agy");
+        assert_eq!(agy_wins.len(), 2);
+        assert!((agy_wins[0].remaining_percent.unwrap() - 85.9).abs() < 0.2);
+        assert!(agy_wins[0].reset_at.is_some());
+
+        let codex_rl: serde_json::Value = serde_json::from_str(
+            r#"{"plan_type":"pro","primary":{"used_percent":18.5,"window_minutes":300,"resets_at":1801043458},"secondary":{"used_percent":40.0,"window_minutes":10080,"resets_at":1801643458}}"#,
+        )
+        .unwrap();
+        let (plan, wins, _) = quota::parse_codex_rate_limits(&codex_rl).expect("parse codex");
+        assert_eq!(plan.as_deref(), Some("Pro"));
+        assert_eq!(wins.len(), 2);
+        assert!((wins[0].remaining_percent.unwrap() - 81.5).abs() < 0.1);
+        assert!((wins[1].remaining_percent.unwrap() - 60.0).abs() < 0.1);
     }
 }

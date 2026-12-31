@@ -327,6 +327,56 @@ export interface BrowserRect {
   height: number;
 }
 
+// ---------------------------------------------------------------------------
+// Agent Quota & Token Usage Telemetry
+// ---------------------------------------------------------------------------
+
+export interface QuotaWindow {
+  id: string;
+  label: string;
+  remaining_percent?: number | null;
+  used_percent?: number | null;
+  reset_at?: number | null;
+  detail?: string | null;
+}
+
+export interface ModelTokenStat {
+  model: string;
+  tokens: number;
+}
+
+export interface TokenUsageSummary {
+  window_5h_tokens: number;
+  window_5h_messages: number;
+  today_tokens: number;
+  today_input_tokens: number;
+  today_output_tokens: number;
+  today_cache_read_tokens: number;
+  today_messages: number;
+  week_tokens: number;
+  estimated_today_usd?: number | null;
+  top_models: ModelTokenStat[];
+}
+
+export interface AgentQuotaProvider {
+  kind: AgentKind;
+  name: string;
+  available: boolean;
+  status: string;
+  plan?: string | null;
+  source: string;
+  windows: QuotaWindow[];
+  usage?: TokenUsageSummary | null;
+  note?: string | null;
+  error?: string | null;
+  updated_at: number;
+}
+
+export interface AgentQuotaReport {
+  providers: AgentQuotaProvider[];
+  collected_at: number;
+}
+
 /* Apple HIG Theme-Aware System Semantic Accents per CLI family */
 export const AGENT_META: Record<
   AgentKind,

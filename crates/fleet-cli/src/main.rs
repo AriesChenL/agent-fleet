@@ -1,7 +1,7 @@
 use anyhow::{anyhow, Context, Result};
 use fleet_core::{
-    env_keys, AgentKind, AgentMessage, AgentPreset, BrowserActionResult, BrowserConsoleEntry,
-    BrowserEngine, BrowserImportResult, BrowserProfile, BrowserSnapshotResult,
+    env_keys, AgentKind, AgentMessage, AgentPreset, AgentQuotaReport, BrowserActionResult,
+    BrowserConsoleEntry, BrowserEngine, BrowserImportResult, BrowserProfile, BrowserSnapshotResult,
     BrowserStateSummary, BrowserStorageState, BrowserTab, DeliveryMode, FleetTemplate,
     PeekResponse, ProxyCheckResult, ResourceMetrics, SendMessageRequest, SendMessageResponse,
     SessionInfo, SessionStatus, StatusReportRequest,
@@ -196,6 +196,10 @@ impl BridgeClient {
 
     fn metrics(&self) -> Result<ResourceMetrics> {
         self.get_json("/api/metrics")
+    }
+
+    fn quota(&self) -> Result<AgentQuotaReport> {
+        self.get_json("/api/quota")
     }
 
     // --- Embedded Browser IPC ---
@@ -564,6 +568,7 @@ RUNTIME & PROXY DIAGNOSTICS:
   fleet proxy check                      Probe proxy ports & public egress IP (proxycheck).
   fleet proxy on|off <target>            Toggle proxy for a session.
   fleet stats [--json]                   Show real-time memory (RSS) & disk storage usage.
+  fleet quota [--json]                   Show account quota & token usage across Claude, Codex & Antigravity.
 
 EMBEDDED BROWSER AUTOMATION (Hybrid Native WebView + Chrome CDP):
   fleet browser tabs [--json]            List open browser tabs, engine & active profile.
@@ -1301,6 +1306,35 @@ fn run() -> Result<()> {
         }
 
         "browser" => run_browser_cli(rest),
+
+        "quota" | "usage" => {
+            let client = BridgeClient::from_env()?;
+            let as_json = rest.iter().any(|a| a == "--json");
+            let report = client.quota()?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                for p in &report.providers {
+                    let plan = p.plan.as_deref().unwrap_or("-");
+                    println!("=== {} [{} | {}] ===", p.name, p.status, plan);
+                    for w in &p.windows {
+                        if let Some(rem) = w.remaining_percent {
+                            println!("  {:<24} {:>5.1}% remaining", w.label, rem);
+                        }
+                    }
+                    if let Some(u) = &p.usage {
+                        println!(
+                            "  5h: {} tok ({} turns) | Today: {} tok | 7d: {} tok",
+                            u.window_5h_tokens, u.window_5h_messages, u.today_tokens, u.week_tokens
+                        );
+                    }
+                    if let Some(err) = &p.error {
+                        println!("  error: {}", err);
+                    }
+                }
+            }
+            Ok(())
+        }
 
         other => Err(anyhow!("Unknown subcommand '{}'. Run `fleet --help`.", other)),
     }

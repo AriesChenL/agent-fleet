@@ -565,3 +565,73 @@ pub struct BrowserRect {
     pub width: f64,
     pub height: f64,
 }
+
+// ---------------------------------------------------------------------------
+// Agent Quota & Token Usage Telemetry (Claude Code, Codex, Antigravity)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuotaWindow {
+    pub id: String,
+    pub label: String,
+    /// Remaining percentage (0.0 - 100.0) when officially reported
+    #[serde(default)]
+    pub remaining_percent: Option<f64>,
+    /// Used percentage (0.0 - 100.0) when officially reported
+    #[serde(default)]
+    pub used_percent: Option<f64>,
+    /// Unix epoch milliseconds when this quota window resets
+    #[serde(default)]
+    pub reset_at: Option<i64>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ModelTokenStat {
+    pub model: String,
+    pub tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TokenUsageSummary {
+    pub window_5h_tokens: u64,
+    pub window_5h_messages: u64,
+    pub today_tokens: u64,
+    pub today_input_tokens: u64,
+    pub today_output_tokens: u64,
+    pub today_cache_read_tokens: u64,
+    pub today_messages: u64,
+    pub week_tokens: u64,
+    #[serde(default)]
+    pub estimated_today_usd: Option<f64>,
+    #[serde(default)]
+    pub top_models: Vec<ModelTokenStat>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentQuotaProvider {
+    pub kind: AgentKind,
+    pub name: String,
+    pub available: bool,
+    /// "ok" | "unavailable" | "error"
+    pub status: String,
+    #[serde(default)]
+    pub plan: Option<String>,
+    pub source: String,
+    #[serde(default)]
+    pub windows: Vec<QuotaWindow>,
+    #[serde(default)]
+    pub usage: Option<TokenUsageSummary>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentQuotaReport {
+    pub providers: Vec<AgentQuotaProvider>,
+    pub collected_at: i64,
+}

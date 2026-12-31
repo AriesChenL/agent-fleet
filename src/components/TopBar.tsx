@@ -30,6 +30,7 @@ import type {
   ThemeMode,
 } from '../types';
 import { HigSegmentedControl } from './HigControls';
+import { QuotaMonitorPill } from './QuotaMonitorPill';
 import { ResourceMonitorPill } from './ResourceMonitorPill';
 
 interface TopBarProps {
@@ -331,6 +332,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
           );
         })()}
+
+        {/* Real-Time Agent Quota & Usage Capsule */}
+        <QuotaMonitorPill />
 
         {/* Real-Time Memory & Storage Monitor Capsule */}
         <ResourceMonitorPill

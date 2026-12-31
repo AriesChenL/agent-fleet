@@ -4,6 +4,7 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import type {
   AgentKind,
   AgentMessage,
+  AgentQuotaReport,
   AppConfig,
   BootstrapState,
   BrowserActionResult,
@@ -171,6 +172,9 @@ export const fleetApi = {
   getResourceMetrics: (): Promise<ResourceMetrics> => invoke('get_resource_metrics'),
 
   cleanupStorage: (): Promise<StorageCleanupResult> => invoke('cleanup_storage'),
+
+  getAgentQuotas: (forceRefresh = false): Promise<AgentQuotaReport> =>
+    invoke('get_agent_quotas', { forceRefresh }),
 
   pickFolder: async (defaultPath?: string): Promise<string | null> => {
     if (!isTauriRuntime()) return null;

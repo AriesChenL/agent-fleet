@@ -4,14 +4,15 @@ use crate::config;
 use crate::launcher::detect_available_clis;
 use crate::metrics;
 use crate::pty_manager::PtyManager;
+use crate::quota;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use fleet_core::{
-    AgentKind, AgentMessage, AppConfig, BrowserActionResult, BrowserConsoleEntry, BrowserEngine,
-    BrowserImportResult, BrowserProfile, BrowserRect, BrowserSnapshotResult, BrowserStateSummary,
-    BrowserStorageState, BrowserTab, DetectedProxy, PeekResponse, ProxyCheckResult, ProxyConfig,
-    ProxyHealth, ResourceMetrics, SavedUiLayout, SendMessageRequest, SendMessageResponse,
-    SessionInfo, SpawnSessionRequest, StorageCleanupResult,
+    AgentKind, AgentMessage, AgentQuotaReport, AppConfig, BrowserActionResult, BrowserConsoleEntry,
+    BrowserEngine, BrowserImportResult, BrowserProfile, BrowserRect, BrowserSnapshotResult,
+    BrowserStateSummary, BrowserStorageState, BrowserTab, DetectedProxy, PeekResponse,
+    ProxyCheckResult, ProxyConfig, ProxyHealth, ResourceMetrics, SavedUiLayout, SendMessageRequest,
+    SendMessageResponse, SessionInfo, SpawnSessionRequest, StorageCleanupResult,
 };
 use parking_lot::RwLock;
 use serde::Serialize;
@@ -26,6 +27,7 @@ pub struct AppState {
     pub config: Arc<RwLock<AppConfig>>,
     pub proxy_health: Arc<RwLock<ProxyHealth>>,
     pub proxy_egress: Arc<RwLock<Option<ProxyCheckResult>>>,
+    pub quota_cache: Arc<RwLock<Option<AgentQuotaReport>>>,
     pub ui_layout: Arc<RwLock<SavedUiLayout>>,
 }
 
@@ -458,6 +460,28 @@ pub async fn cleanup_storage(state: State<'_, AppState>) -> Result<StorageCleanu
     tokio::task::spawn_blocking(move || metrics::cleanup_stale_temp_files(&pty))
         .await
         .map_err(|e| format!("Failed to cleanup storage: {}", e))
+}
+
+#[tauri::command]
+pub async fn get_agent_quotas(
+    state: State<'_, AppState>,
+    force_refresh: Option<bool>,
+) -> Result<AgentQuotaReport, String> {
+    let force = force_refresh.unwrap_or(false);
+    let now = chrono::Utc::now().timestamp_millis();
+    if !force {
+        if let Some(cached) = state.quota_cache.read().clone() {
+            if now - cached.collected_at < 45_000 {
+                return Ok(cached);
+            }
+        }
+    }
+    let proxy_cfg = state.config.read().proxy.clone();
+    let report = tokio::task::spawn_blocking(move || quota::collect_agent_quotas(&proxy_cfg))
+        .await
+        .map_err(|e| format!("Failed to collect agent quotas: {}", e))?;
+    *state.quota_cache.write() = Some(report.clone());
+    Ok(report)
 }
 
 // ---------------------------------------------------------------------------

@@ -2,17 +2,19 @@ use crate::browser_manager::BrowserManager;
 use crate::config;
 use crate::metrics;
 use crate::pty_manager::PtyManager;
+use crate::quota;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use fleet_core::{
-    AgentKind, AgentMessage, AgentPreset, AppConfig, BrowserActionResult, BrowserConsoleEntry,
-    BrowserEngine, BrowserImportResult, BrowserProfile, BrowserSnapshotResult, BrowserStateSummary,
-    BrowserStorageState, BrowserTab, DeliveryMode, FleetTemplate, PeekResponse, ProxyCheckResult,
-    ProxyConfig, ProxyHealth, ResourceMetrics, SendMessageRequest, SendMessageResponse,
-    SessionInfo, SessionStatus, SpawnSessionRequest, StatusReportRequest,
+    AgentKind, AgentMessage, AgentPreset, AgentQuotaReport, AppConfig, BrowserActionResult,
+    BrowserConsoleEntry, BrowserEngine, BrowserImportResult, BrowserProfile,
+    BrowserSnapshotResult, BrowserStateSummary, BrowserStorageState, BrowserTab, DeliveryMode,
+    FleetTemplate, PeekResponse, ProxyCheckResult, ProxyConfig, ProxyHealth, ResourceMetrics,
+    SendMessageRequest, SendMessageResponse, SessionInfo, SessionStatus, SpawnSessionRequest,
+    StatusReportRequest,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -922,6 +924,18 @@ async fn api_metrics(
     Ok(Json(m))
 }
 
+async fn api_quota(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+) -> Result<Json<AgentQuotaReport>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let proxy_cfg = state.config.read().proxy.clone();
+    let report = tokio::task::spawn_blocking(move || quota::collect_agent_quotas(&proxy_cfg))
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(report))
+}
+
 // ---------------------------------------------------------------------------
 // Embedded Browser IPC Endpoints (for `fleet browser ...` CLI & MCP tools)
 // ---------------------------------------------------------------------------
@@ -1374,6 +1388,7 @@ pub async fn start_ipc_server(
         .route("/api/proxy", get(api_proxy_status))
         .route("/api/proxy/check", post(api_proxy_check))
         .route("/api/metrics", get(api_metrics))
+        .route("/api/quota", get(api_quota))
         .route("/api/send", post(api_send))
         .route("/api/peek", get(api_peek))
         .route("/api/inbox", get(api_inbox))
