@@ -645,7 +645,7 @@ export const Stage: React.FC<StageProps> = ({
       : 'grid-cols-2 grid-rows-2';
 
   return (
-    <main className="flex-1 min-w-0 min-h-0 overflow-hidden">
+    <main className="flex-1 min-w-0 min-h-0">
       <div className={`grid ${gridClass} gap-2.5 h-full w-full min-h-0 min-w-0`}>
         {visibleSessions.map((session, idx) => (
           <TerminalPane

@@ -801,8 +801,8 @@ export default function App() {
         onSelectSession={selectSession}
       />
 
-      {/* Apple HIG Floating Three-Column Workspace (Smooth Sidebars, Zero Phantom Gaps!) */}
-      <div className="flex-1 min-h-0 flex px-2.5 pb-2.5 overflow-hidden">
+      {/* Apple HIG Floating Three-Column Workspace (Smooth Sidebars, Zero Clipped Shadows!) */}
+      <div className="flex-1 min-h-0 flex px-2.5 pb-2.5">
         <Sidebar
           open={sidebarOpen}
           sessions={sessions}

@@ -79,6 +79,8 @@
   --hig-mesh-4: rgba(100, 210, 255, 0.07);
 
   --hig-shadow-panel: 0 12px 34px rgba(0, 0, 0, 0.42), var(--hig-glass-rim);
+  --hig-shadow-pane: 0 4px 16px rgba(0, 0, 0, 0.18);
+  --hig-shadow-pane-focused: 0 0 0 2px var(--hig-blue-soft), 0 8px 24px rgba(0, 0, 0, 0.26);
   --hig-shadow-sheet: 0 32px 84px rgba(0, 0, 0, 0.64),
     inset 0 1px 0 rgba(255, 255, 255, 0.20);
   --hig-shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.52),
@@ -154,7 +156,9 @@
   --hig-mesh-3: rgba(50, 173, 230, 0.08);
   --hig-mesh-4: rgba(255, 159, 10, 0.05);
 
-  --hig-shadow-panel: 0 8px 26px rgba(15, 23, 42, 0.075), var(--hig-glass-rim);
+  --hig-shadow-panel: 0 8px 24px rgba(15, 23, 42, 0.065), var(--hig-glass-rim);
+  --hig-shadow-pane: 0 3px 12px rgba(15, 23, 42, 0.055);
+  --hig-shadow-pane-focused: 0 0 0 2px var(--hig-blue-soft), 0 6px 20px rgba(15, 23, 42, 0.085);
   --hig-shadow-sheet: 0 24px 64px rgba(15, 23, 42, 0.18),
     inset 0 1px 0 rgba(255, 255, 255, 0.98);
   --hig-shadow-popover: 0 12px 32px rgba(15, 23, 42, 0.14),
@@ -197,6 +201,8 @@
 
 .hig-glass {
   background: var(--hig-glass-bg);
+  background-clip: padding-box;
+  isolation: isolate;
   backdrop-filter: blur(28px) saturate(180%);
   -webkit-backdrop-filter: blur(28px) saturate(180%);
   border: 1px solid var(--hig-glass-border);
@@ -392,22 +398,25 @@ select:focus-visible,
   transform: translateY(0) scale(1);
 }
 
-/* Collapsible Left Sidebar Shell */
+/* Collapsible Left Sidebar Shell (padded negative-margin box preserves rounded shadow with zero square clipping) */
 .hig-sidebar-shell {
   width: 0;
-  margin-right: 0;
+  margin: -10px 0 -10px 0;
+  padding: 10px 0 10px 0;
   opacity: 0;
   overflow: hidden;
   pointer-events: none;
   transition:
     width var(--hig-dur-drawer) var(--hig-spring-smooth),
-    margin-right var(--hig-dur-drawer) var(--hig-spring-smooth),
+    margin var(--hig-dur-drawer) var(--hig-spring-smooth),
+    padding var(--hig-dur-drawer) var(--hig-spring-smooth),
     opacity 200ms var(--hig-ease-out);
   will-change: width, opacity;
 }
 .hig-sidebar-shell[data-state="open"] {
-  width: 276px;
-  margin-right: 10px;
+  width: 296px;
+  margin: -10px 0 -10px -10px;
+  padding: 10px 10px 10px 10px;
   opacity: 1;
   pointer-events: auto;
 }
@@ -424,19 +433,22 @@ select:focus-visible,
 /* Right Inspector Drawer Shell */
 .hig-drawer-shell {
   width: 0;
-  margin-left: 0;
+  margin: -10px 0 -10px 0;
+  padding: 10px 0 10px 0;
   opacity: 0;
   overflow: hidden;
   pointer-events: none;
   transition:
     width var(--hig-dur-drawer) var(--hig-spring-smooth),
-    margin-left var(--hig-dur-drawer) var(--hig-spring-smooth),
+    margin var(--hig-dur-drawer) var(--hig-spring-smooth),
+    padding var(--hig-dur-drawer) var(--hig-spring-smooth),
     opacity 200ms var(--hig-ease-out);
   will-change: width, opacity;
 }
 .hig-drawer-shell[data-state="open"] {
-  width: 336px;
-  margin-left: 10px;
+  width: 356px;
+  margin: -10px -10px -10px 0;
+  padding: 10px 10px 10px 10px;
   opacity: 1;
   pointer-events: auto;
 }

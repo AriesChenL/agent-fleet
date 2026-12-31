@@ -253,10 +253,12 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       className="@container relative flex flex-col h-full w-full min-h-0 min-w-0 rounded-2xl overflow-hidden transition-[border-color,box-shadow] duration-200"
       style={{
         background: 'var(--hig-terminal-bg)',
+        backgroundClip: 'padding-box',
+        isolation: 'isolate',
         border: `1px solid ${focused ? 'var(--hig-blue-border)' : 'var(--hig-glass-border)'}`,
         boxShadow: focused
-          ? '0 0 0 2px var(--hig-blue-soft), 0 8px 24px rgba(0, 0, 0, 0.20)'
-          : '0 4px 16px rgba(0, 0, 0, 0.12)',
+          ? 'var(--hig-shadow-pane-focused)'
+          : 'var(--hig-shadow-pane)',
       }}
     >
       {/* Container-Query Responsive Apple HIG Pane Header */}
