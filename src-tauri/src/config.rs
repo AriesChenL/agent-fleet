@@ -399,11 +399,15 @@ pub(crate) fn parse_macos_scutil_proxy(text: &str) -> Option<DetectedProxy> {
 
 #[cfg(target_os = "windows")]
 fn detect_os_system_proxy() -> Option<DetectedProxy> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
     let output = Command::new("reg")
         .args([
             "query",
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
         ])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
     if !output.status.success() {
@@ -566,6 +570,11 @@ pub fn check_proxy(cfg: &ProxyConfig) -> ProxyCheckResult {
     let curl_bin = "curl";
 
     let mut cmd = Command::new(curl_bin);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
     cmd.args(["--fail", "--silent", "--show-error", "--max-time", "10", check_url]);
 
     // Clear inherited proxy vars first for deterministic testing

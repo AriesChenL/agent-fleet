@@ -237,6 +237,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_bootstrap_state,
             commands::save_ui_layout,
+            commands::set_window_theme,
             commands::resume_session,
             commands::spawn_session,
             commands::launch_fleet,

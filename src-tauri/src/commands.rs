@@ -76,6 +76,19 @@ pub fn save_ui_layout(state: State<'_, AppState>, ui_layout: SavedUiLayout) {
 }
 
 #[tauri::command]
+pub fn set_window_theme(app: tauri::AppHandle, theme: String) {
+    use tauri::Manager;
+    if let Some(win) = app.get_window("main") {
+        let t = match theme.as_str() {
+            "light" => Some(tauri::Theme::Light),
+            "dark" => Some(tauri::Theme::Dark),
+            _ => None,
+        };
+        let _ = win.set_theme(t);
+    }
+}
+
+#[tauri::command]
 pub async fn resume_session(
     state: State<'_, AppState>,
     session_id: String,

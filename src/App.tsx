@@ -166,6 +166,9 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', theme);
     window.localStorage.setItem('agent-fleet-theme', theme);
     terminalRegistry.setTheme(theme);
+    if (isTauriRuntime()) {
+      fleetApi.setWindowTheme(theme).catch(() => {});
+    }
   }, [theme]);
 
   // Escape closes Peek Quick Look Sheet

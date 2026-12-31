@@ -63,6 +63,9 @@ export const fleetApi = {
   saveUiLayout: (uiLayout: SavedUiLayout): Promise<void> =>
     invoke('save_ui_layout', { uiLayout }),
 
+  setWindowTheme: (theme: 'dark' | 'light'): Promise<void> =>
+    invoke('set_window_theme', { theme }),
+
   resumeSession: (
     sessionId: string,
     extraArgs?: string[],

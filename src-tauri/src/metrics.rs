@@ -59,12 +59,17 @@ fn snapshot_process_table() -> HashMap<u32, ProcEntry> {
 
 #[cfg(target_os = "windows")]
 fn snapshot_process_table() -> HashMap<u32, ProcEntry> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
     let mut table = HashMap::new();
     // Best-effort process RSS query for current app PID via tasklist CSV
+    // CREATE_NO_WINDOW prevents a visible console window from flashing on every poll.
     let pid = std::process::id();
     let filter = format!("PID eq {}", pid);
     if let Ok(output) = Command::new("tasklist")
         .args(["/FI", &filter, "/FO", "CSV", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
     {
         if output.status.success() {
