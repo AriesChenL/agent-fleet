@@ -51,7 +51,7 @@ pub fn default_config() -> AppConfig {
         },
         AgentPreset {
             id: "agy".into(),
-            label: "反重力".into(),
+            label: "Antigravity".into(),
             kind: AgentKind::Agy,
             command: "agy".into(),
             args: vec![],
@@ -108,7 +108,7 @@ pub fn default_config() -> AppConfig {
         FleetTemplate {
             id: "fullstack-trio".into(),
             name: "全栈三人编队".into(),
-            description: "后端 Claude + 前端 Claude + 反重力联调测试，分屏或四屏随时切换协作。".into(),
+            description: "后端 Claude + 前端 Claude + Antigravity 联调测试，分屏或四屏随时切换协作。".into(),
             workspace: "Fullstack".into(),
             layout: "grid4".into(),
             members: vec![
@@ -359,10 +359,12 @@ pub fn load_config() -> AppConfig {
     if let Ok(content) = fs::read_to_string(&path) {
         if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&content) {
             // Migrate old v0.1.0 default preset list (which included gemini/claude-auto) cleanly
-            let has_old_defaults = cfg
-                .presets
-                .iter()
-                .any(|p| p.id == "gemini" || p.id == "claude-auto" || p.label == "Native Shell");
+            let has_old_defaults = cfg.presets.iter().any(|p| {
+                p.id == "gemini"
+                    || p.id == "claude-auto"
+                    || p.label == "Native Shell"
+                    || p.label == "反重力"
+            });
             if has_old_defaults {
                 let mut migrated = default_config().presets;
                 for p in cfg.presets {

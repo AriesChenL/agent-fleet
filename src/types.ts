@@ -187,7 +187,7 @@ export const AGENT_META: Record<
     tint: 'var(--hig-agent-codex-tint)',
   },
   agy: {
-    label: '反重力',
+    label: 'Antigravity',
     short: 'AGY',
     hex: 'var(--hig-agent-agy)',
     tint: 'var(--hig-agent-agy-tint)',
