@@ -318,6 +318,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <input
             autoFocus
+            onFocus={(e) => e.currentTarget.select()}
             value={editName}
             onChange={(e) => setEditName(e.target.value)}
             placeholder="会话名 (如 backend-claude)"
@@ -394,6 +395,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           setDragOverGroup(null);
         }}
         onClick={() => onSelectSession(s.id)}
+        onDoubleClick={(e) => startEdit(s, e)}
+        title="单击切换会话，双击重命名"
         className={`hig-sidebar-row group relative px-2.5 rounded-xl cursor-pointer ${
           compact ? 'py-1.5' : 'py-2'
         } ${isDragging ? 'opacity-45' : ''}`}
@@ -768,6 +771,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="px-1 py-0.5 flex items-center gap-1">
                     <input
                       autoFocus
+                      onFocus={(e) => e.currentTarget.select()}
                       value={editGroupName}
                       onChange={(e) => setEditGroupName(e.target.value)}
                       className="hig-input flex-1 h-6 px-2 rounded-md text-[11.5px]"
@@ -790,6 +794,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="group/ws relative px-1.5 py-1 flex items-center justify-between gap-1">
                     <button
                       onClick={() => setCollapsed((prev) => ({ ...prev, [ws]: !prev[ws] }))}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        setEditingGroup(ws);
+                        setEditGroupName(ws);
+                        setCollapsed((prev) => ({ ...prev, [ws]: false }));
+                      }}
+                      title="单击折叠/展开，双击重命名分组"
                       className="flex-1 flex items-center gap-1 min-w-0 text-[11px] font-semibold tracking-[-0.01em] text-left cursor-pointer"
                       style={{ color: isDropTarget ? 'var(--hig-blue)' : 'var(--hig-label-secondary)' }}
                     >
