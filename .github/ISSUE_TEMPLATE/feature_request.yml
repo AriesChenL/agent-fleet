@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest a new capability or UX improvement for Agent Fleet
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Workflow / Pain Point
+      description: Describe the multi-CLI workflow problem you want to solve.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How should this work in Agent Fleet?
+    validations:
+      required: false

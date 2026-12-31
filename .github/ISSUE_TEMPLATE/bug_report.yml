@@ -1,0 +1,44 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Agent Fleet
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows (x64)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Agent Fleet Version
+      placeholder: e.g. v0.2.0
+    validations:
+      required: true
+  - type: checkboxes
+    id: clis
+    attributes:
+      label: Related Agent CLI(s)
+      options:
+        - label: Claude Code (`claude`)
+        - label: Codex (`codex`)
+        - label: Antigravity (`agy`)
+        - label: Plain Shell (`zsh` / `pwsh`)
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and steps to reproduce.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: false
