@@ -18,7 +18,9 @@ import {
   type AgentPreset,
   type FleetTemplate,
   type LayoutMode,
+  type ProxyCheckResult,
   type ProxyConfig,
+  type ProxyHealth,
   type SessionInfo,
   type SessionStatus,
 } from '../types';
@@ -34,6 +36,9 @@ interface StageProps {
   presets: AgentPreset[];
   fleets: FleetTemplate[];
   proxy: ProxyConfig;
+  proxyHealth: ProxyHealth | null;
+  proxyCheck: ProxyCheckResult | null;
+  checkingProxy: boolean;
   onFocusSession: (id: string) => void;
   onCloseSearch: () => void;
   onSetSlotSession: (slotIndex: number, sessionId: string) => void;
@@ -50,6 +55,7 @@ interface StageProps {
   ) => void;
   onResetSessionToShell: (sessionId: string) => void;
   onToggleSessionProxy: (session: SessionInfo) => void;
+  onRunProxyCheck: () => void;
   onDismissAttention: (sessionId: string) => void;
   onCloseSession: (id: string) => void;
   onRelaunchSession: (id: string, useProxy?: boolean) => void;
@@ -88,6 +94,9 @@ export const Stage: React.FC<StageProps> = ({
   presets,
   fleets,
   proxy,
+  proxyHealth,
+  proxyCheck,
+  checkingProxy,
   onFocusSession,
   onCloseSearch,
   onSetSlotSession,
@@ -95,6 +104,7 @@ export const Stage: React.FC<StageProps> = ({
   onPromoteSession,
   onResetSessionToShell,
   onToggleSessionProxy,
+  onRunProxyCheck,
   onDismissAttention,
   onCloseSession,
   onRelaunchSession,
@@ -644,6 +654,9 @@ export const Stage: React.FC<StageProps> = ({
             allSessions={sessions}
             presets={presets}
             proxy={proxy}
+            proxyHealth={proxyHealth}
+            proxyCheck={proxyCheck}
+            checkingProxy={checkingProxy}
             focused={session.id === activeSessionId}
             searchOpen={searchSessionId === session.id}
             showSlotSwitcher={layout !== 'focus' && sessions.length > 1}
@@ -653,6 +666,8 @@ export const Stage: React.FC<StageProps> = ({
             onPromoteToAgent={(payload) => onPromoteSession(session.id, payload)}
             onResetToShell={() => onResetSessionToShell(session.id)}
             onToggleProxy={() => onToggleSessionProxy(session)}
+            onRunProxyCheck={onRunProxyCheck}
+            onOpenProxySettings={() => onOpenLauncher('proxy')}
             onDismissAttention={() => onDismissAttention(session.id)}
             onClose={() => onCloseSession(session.id)}
             onRelaunch={(useProxy) => onRelaunchSession(session.id, useProxy)}

@@ -21,6 +21,7 @@ import type {
   PeekResponse,
   ProxyCheckResult,
   ProxyConfig,
+  ProxyHealth,
   SessionInfo,
   SpawnSessionRequest,
   ThemeMode,
@@ -73,6 +74,7 @@ export default function App() {
     tab: 'single' | 'fleet' | 'proxy' | 'presets';
   }>({ open: false, tab: 'single' });
 
+  const [proxyHealth, setProxyHealth] = useState<ProxyHealth | null>(null);
   const [proxyCheck, setProxyCheck] = useState<ProxyCheckResult | null>(null);
   const [checkingProxy, setCheckingProxy] = useState(false);
 
@@ -169,6 +171,8 @@ export default function App() {
         setSessions(boot.sessions);
         setMessages(boot.messages);
         setConfig(boot.config);
+        setProxyHealth(boot.proxy_health);
+        if (boot.proxy_egress) setProxyCheck(boot.proxy_egress);
         setAvailableClis(boot.available_clis);
         setPlatform(boot.platform);
         terminalRegistry.setAppearance(
@@ -219,7 +223,13 @@ export default function App() {
             fleetApi.markSessionRead(msg.to_id).catch(() => {});
           }
         });
-        unlisteners.push(u1, u2, u3, u4);
+        const u5 = await fleetApi.onProxyHealth((health) => {
+          setProxyHealth(health);
+        });
+        const u6 = await fleetApi.onProxyEgress((res) => {
+          setProxyCheck(res);
+        });
+        unlisteners.push(u1, u2, u3, u4, u5, u6);
       } catch (err) {
         showToast(`初始化失败: ${String(err)}`);
       }
@@ -776,6 +786,7 @@ export default function App() {
         commsOpen={commsOpen}
         theme={theme}
         proxy={config.proxy}
+        proxyHealth={proxyHealth}
         proxyCheck={proxyCheck}
         checkingProxy={checkingProxy}
         isMac={isMac}
@@ -827,6 +838,9 @@ export default function App() {
           presets={config.presets}
           fleets={config.fleets}
           proxy={config.proxy}
+          proxyHealth={proxyHealth}
+          proxyCheck={proxyCheck}
+          checkingProxy={checkingProxy}
           onFocusSession={(id) => {
             setActiveSessionId(id);
             fleetApi.markSessionRead(id).catch(() => {});
@@ -837,6 +851,7 @@ export default function App() {
           onPromoteSession={(sid, payload) => void promoteSession(sid, payload)}
           onResetSessionToShell={(sid) => void resetSessionToShell(sid)}
           onToggleSessionProxy={(s) => void toggleSessionProxy(s)}
+          onRunProxyCheck={() => void runProxyCheck(config.proxy)}
           onDismissAttention={(sid) => void dismissAttention(sid)}
           onCloseSession={closeSession}
           onRelaunchSession={(id, useProxy) => void relaunchSession(id, useProxy)}

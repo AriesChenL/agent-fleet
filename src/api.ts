@@ -9,6 +9,7 @@ import type {
   PeekResponse,
   ProxyCheckResult,
   ProxyConfig,
+  ProxyHealth,
   PtyDataEvent,
   SendMessageRequest,
   SendMessageResponse,
@@ -153,4 +154,10 @@ export const fleetApi = {
 
   onMessage: (cb: (msg: AgentMessage) => void): Promise<UnlistenFn> =>
     listen<AgentMessage>('fleet://message', (e) => cb(e.payload)),
+
+  onProxyHealth: (cb: (health: ProxyHealth) => void): Promise<UnlistenFn> =>
+    listen<ProxyHealth>('fleet://proxy-health', (e) => cb(e.payload)),
+
+  onProxyEgress: (cb: (res: ProxyCheckResult) => void): Promise<UnlistenFn> =>
+    listen<ProxyCheckResult>('fleet://proxy-egress', (e) => cb(e.payload)),
 };

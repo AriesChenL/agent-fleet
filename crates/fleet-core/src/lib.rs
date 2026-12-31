@@ -274,6 +274,15 @@ impl Default for ProxyConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProxyHealth {
+    pub http_addr: Option<String>,
+    pub http_alive: bool,
+    pub socks_addr: Option<String>,
+    pub socks_alive: bool,
+    pub checked_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProxyCheckResult {
     pub ok: bool,

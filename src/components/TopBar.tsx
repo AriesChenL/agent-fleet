@@ -22,6 +22,7 @@ import type {
   LayoutMode,
   ProxyCheckResult,
   ProxyConfig,
+  ProxyHealth,
   SessionInfo,
   ThemeMode,
 } from '../types';
@@ -36,6 +37,7 @@ interface TopBarProps {
   commsOpen: boolean;
   theme: ThemeMode;
   proxy: ProxyConfig;
+  proxyHealth: ProxyHealth | null;
   proxyCheck: ProxyCheckResult | null;
   checkingProxy: boolean;
   isMac: boolean;
@@ -59,6 +61,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   commsOpen,
   theme,
   proxy,
+  proxyHealth,
   proxyCheck,
   checkingProxy,
   isMac,
@@ -214,40 +217,59 @@ export const TopBar: React.FC<TopBarProps> = ({
           ]}
         />
 
-        {/* Proxy Config & Diagnostics Capsule */}
-        <button
-          onClick={() => onOpenLauncher('proxy')}
-          title={
-            proxyCheck?.ok
-              ? `上次代理检测通过 · ${proxyCheck.ip ?? ''} (${proxyCheck.country ?? ''}) · ${proxyCheck.latency_ms}ms — 点击配置或重新检测`
-              : proxyCheck && !proxyCheck.ok
-              ? `代理检测异常: ${proxyCheck.error} — 点击配置`
-              : `代理配置 (${proxy.http_proxy || '未配置'}) — 启动终端时可按需选择是否携带代理`
-          }
-          className="hig-capsule h-8 px-2.5 text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer tabular"
-          style={{
-            color: proxyCheck?.ok
-              ? 'var(--hig-green)'
-              : proxyCheck && !proxyCheck.ok
-              ? 'var(--hig-orange)'
-              : 'var(--hig-label-secondary)',
-          }}
-        >
-          {checkingProxy ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" style={{ color: 'var(--hig-blue)' }} />
-          ) : (
-            <Globe className="w-3.5 h-3.5 shrink-0" />
-          )}
-          <span className="hidden xl:inline max-w-[125px] truncate">
-            {checkingProxy
-              ? '检测中…'
-              : proxyCheck?.ok
-              ? [proxyCheck.country, proxyCheck.ip].filter(Boolean).join(' · ') || '代理就绪'
-              : proxyCheck && !proxyCheck.ok
-              ? '代理异常'
-              : '代理配置'}
-          </span>
-        </button>
+        {/* Real-Time Proxy Status & Diagnostics Capsule */}
+        {(() => {
+          const anyPortAlive = Boolean(proxyHealth?.http_alive || proxyHealth?.socks_alive);
+          const egressOk = anyPortAlive && proxyCheck?.ok;
+          const statusDotColor = checkingProxy
+            ? 'var(--hig-blue)'
+            : egressOk
+            ? 'var(--hig-green)'
+            : anyPortAlive
+            ? 'var(--hig-blue)'
+            : 'var(--hig-orange)';
+          const pillText = checkingProxy
+            ? '检测出口…'
+            : egressOk
+            ? [proxyCheck?.country, proxyCheck?.ip].filter(Boolean).join(' · ') || '代理在线'
+            : anyPortAlive
+            ? '代理在线'
+            : '代理离线';
+
+          return (
+            <button
+              onClick={() => onOpenLauncher('proxy')}
+              title={
+                egressOk
+                  ? `本机代理在线 · 出口 ${proxyCheck?.ip ?? ''} (${[proxyCheck?.city, proxyCheck?.country].filter(Boolean).join(', ')}) · ${proxyCheck?.latency_ms}ms — 点击查看详情`
+                  : anyPortAlive
+                  ? `本机代理端口监听中 (${proxy.http_proxy}) — 点击检测出口 IP`
+                  : `本机代理端口未监听 (${proxy.http_proxy || '未配置'}) — 点击配置代理`
+              }
+              className="hig-capsule h-8 px-2.5 text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer tabular"
+              style={{
+                color: egressOk
+                  ? 'var(--hig-green)'
+                  : anyPortAlive
+                  ? 'var(--hig-label-primary)'
+                  : 'var(--hig-orange)',
+              }}
+            >
+              {checkingProxy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" style={{ color: 'var(--hig-blue)' }} />
+              ) : (
+                <span className="relative flex items-center justify-center shrink-0">
+                  <span
+                    className={`w-2 h-2 rounded-full ${anyPortAlive ? '' : 'hig-dot-attention'}`}
+                    style={{ background: statusDotColor }}
+                  />
+                </span>
+              )}
+              <Globe className="w-3.5 h-3.5 shrink-0 opacity-85" />
+              <span className="hidden xl:inline max-w-[140px] truncate">{pillText}</span>
+            </button>
+          );
+        })()}
 
         {/* Plain Terminal Capsule with Spring Popover */}
         <div ref={shellMenuRef} className="relative">

@@ -5,7 +5,7 @@ use crate::pty_manager::PtyManager;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use fleet_core::{
-    AgentKind, AgentMessage, AppConfig, PeekResponse, ProxyCheckResult, ProxyConfig,
+    AgentKind, AgentMessage, AppConfig, PeekResponse, ProxyCheckResult, ProxyConfig, ProxyHealth,
     SendMessageRequest, SendMessageResponse, SessionInfo, SpawnSessionRequest,
 };
 use parking_lot::RwLock;
@@ -18,6 +18,8 @@ pub struct AppState {
     pub pty: Arc<PtyManager>,
     pub broker: Arc<MessageBroker>,
     pub config: Arc<RwLock<AppConfig>>,
+    pub proxy_health: Arc<RwLock<ProxyHealth>>,
+    pub proxy_egress: Arc<RwLock<Option<ProxyCheckResult>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -25,6 +27,8 @@ pub struct BootstrapState {
     pub sessions: Vec<SessionInfo>,
     pub messages: Vec<AgentMessage>,
     pub config: AppConfig,
+    pub proxy_health: ProxyHealth,
+    pub proxy_egress: Option<ProxyCheckResult>,
     pub ipc_url: String,
     pub fleet_cli_path: Option<String>,
     pub available_clis: HashMap<String, bool>,
@@ -38,6 +42,8 @@ pub fn get_bootstrap_state(state: State<'_, AppState>) -> BootstrapState {
         sessions: state.pty.list_sessions(),
         messages: state.broker.list_messages(),
         config: state.config.read().clone(),
+        proxy_health: state.proxy_health.read().clone(),
+        proxy_egress: state.proxy_egress.read().clone(),
         ipc_url: state.pty.ipc_url(),
         fleet_cli_path: fleet_bin.as_deref().map(|p| p.to_string_lossy().to_string()),
         available_clis: detect_available_clis(fleet_bin.as_deref()),
@@ -321,9 +327,19 @@ pub async fn check_proxy(
     if proxy_override_is_default_check(&cfg) {
         cfg.enabled = true;
     }
-    tokio::task::spawn_blocking(move || config::check_proxy(&cfg))
+    let cfg_health = cfg.clone();
+    let health = tokio::task::spawn_blocking(move || config::probe_proxy_health(&cfg_health))
         .await
-        .map_err(|e| format!("Proxy check task failed: {}", e))
+        .map_err(|e| format!("Proxy health probe failed: {}", e))?;
+    *state.proxy_health.write() = health.clone();
+    state.pty.sink().emit_proxy_health(health);
+
+    let res = tokio::task::spawn_blocking(move || config::check_proxy(&cfg))
+        .await
+        .map_err(|e| format!("Proxy check task failed: {}", e))?;
+    *state.proxy_egress.write() = Some(res.clone());
+    state.pty.sink().emit_proxy_egress(res.clone());
+    Ok(res)
 }
 
 fn proxy_override_is_default_check(cfg: &ProxyConfig) -> bool {

@@ -1,7 +1,7 @@
 use chrono::Utc;
 use fleet_core::{
     AgentKind, AgentPreset, AppConfig, FleetMemberTemplate, FleetTemplate, ProxyCheckResult,
-    ProxyConfig,
+    ProxyConfig, ProxyHealth,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -195,6 +195,42 @@ fn parse_host_port(proxy_url: &str) -> Option<String> {
         Some(host_port.to_string())
     } else {
         None
+    }
+}
+
+fn probe_tcp_alive(host_port: &str, timeout_ms: u64) -> bool {
+    if let Ok(mut addrs) = host_port.to_socket_addrs() {
+        if let Some(addr) = addrs.next() {
+            return TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms)).is_ok();
+        }
+    }
+    false
+}
+
+/// Fast local TCP port reachability probe for real-time proxy status awareness (zero external traffic).
+pub fn probe_proxy_health(cfg: &ProxyConfig) -> ProxyHealth {
+    let http_addr = if !cfg.https_proxy.trim().is_empty() {
+        parse_host_port(&cfg.https_proxy)
+    } else {
+        parse_host_port(&cfg.http_proxy)
+    };
+    let socks_addr = parse_host_port(&cfg.all_proxy);
+
+    let http_alive = http_addr
+        .as_deref()
+        .map(|hp| probe_tcp_alive(hp, 250))
+        .unwrap_or(false);
+    let socks_alive = socks_addr
+        .as_deref()
+        .map(|hp| probe_tcp_alive(hp, 250))
+        .unwrap_or(false);
+
+    ProxyHealth {
+        http_addr,
+        http_alive,
+        socks_addr,
+        socks_alive,
+        checked_at: Utc::now().timestamp_millis(),
     }
 }
 

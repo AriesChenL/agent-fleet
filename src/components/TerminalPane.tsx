@@ -9,10 +9,13 @@ import {
   GitBranch,
   Globe,
   History,
+  Loader2,
   Radio,
+  RefreshCw,
   RotateCcw,
   Search,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Terminal,
   X,
@@ -23,15 +26,21 @@ import {
   AGENT_META,
   type AgentKind,
   type AgentPreset,
+  type ProxyCheckResult,
   type ProxyConfig,
+  type ProxyHealth,
   type SessionInfo,
 } from '../types';
+import { HigSwitch } from './HigControls';
 
 interface TerminalPaneProps {
   session: SessionInfo;
   allSessions: SessionInfo[];
   presets: AgentPreset[];
   proxy: ProxyConfig;
+  proxyHealth: ProxyHealth | null;
+  proxyCheck: ProxyCheckResult | null;
+  checkingProxy: boolean;
   focused: boolean;
   searchOpen: boolean;
   showSlotSwitcher?: boolean;
@@ -47,6 +56,8 @@ interface TerminalPaneProps {
   }) => void;
   onResetToShell: () => void;
   onToggleProxy: () => void;
+  onRunProxyCheck: () => void;
+  onOpenProxySettings: () => void;
   onDismissAttention: () => void;
   onClose: () => void;
   onRelaunch: (useProxy?: boolean) => void;
@@ -59,6 +70,9 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   allSessions,
   presets,
   proxy,
+  proxyHealth,
+  proxyCheck,
+  checkingProxy,
   focused,
   searchOpen,
   showSlotSwitcher,
@@ -68,6 +82,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   onPromoteToAgent,
   onResetToShell,
   onToggleProxy,
+  onRunProxyCheck,
+  onOpenProxySettings,
   onDismissAttention,
   onClose,
   onRelaunch,
@@ -76,9 +92,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const proxyMenuRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [promoteOpen, setPromoteOpen] = useState(false);
+  const [proxyPopoverOpen, setProxyPopoverOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'close' | 'relaunch' | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -86,10 +104,35 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const [scrolledUp, setScrolledUp] = useState(false);
 
   const promotePresence = usePresence(promoteOpen, 170);
+  const proxyPresence = usePresence(proxyPopoverOpen, 170);
   const searchPresence = usePresence(searchOpen, 170);
 
   const meta = AGENT_META[session.kind];
   const agentPresets = presets.filter((p) => p.kind !== 'shell');
+  const anyPortAlive = Boolean(proxyHealth?.http_alive || proxyHealth?.socks_alive);
+  const proxyBroken = session.proxy_enabled && !anyPortAlive;
+  const proxyHealthy = session.proxy_enabled && anyPortAlive;
+
+  useEffect(() => {
+    if (!proxyPopoverOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (proxyMenuRef.current && !proxyMenuRef.current.contains(e.target as Node)) {
+        setProxyPopoverOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setProxyPopoverOpen(false);
+        terminalRegistry.focus(session.id);
+      }
+    };
+    window.addEventListener('mousedown', onOutside);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onOutside);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [proxyPopoverOpen, session.id]);
 
   useEffect(() => {
     if (!confirmAction) return;
@@ -319,33 +362,282 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             </button>
           )}
 
-          {/* Clickable Proxy / Direct Toggle Pill */}
+          {/* Real-Time State-Aware Proxy / Direct Status Pill + Live Popover */}
           {session.status !== 'exited' && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleProxy();
-              }}
-              title={
-                session.kind === 'shell'
-                  ? session.proxy_enabled
-                    ? `代理已开启 (${proxy.http_proxy}) — 点击立即在此终端关闭代理 (unset)`
-                    : `当前直连 — 点击立即在此终端开启代理 (${proxy.http_proxy})`
-                  : session.proxy_enabled
-                  ? `当前使用代理 (${proxy.http_proxy}) — 点击改为直连重启`
-                  : `当前直连 — 点击改为携带代理 (${proxy.http_proxy}) 重启`
-              }
-              className="hidden @[340px]:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] sf-mono transition-all active:scale-[0.96] cursor-pointer"
-              style={{
-                background: session.proxy_enabled ? 'var(--hig-green-soft)' : 'var(--hig-glass-pill)',
-                color: session.proxy_enabled ? 'var(--hig-green)' : 'var(--hig-label-tertiary)',
-              }}
-            >
-              <Globe className="w-2.5 h-2.5 shrink-0" />
-              <span className="hidden @[500px]:inline">
-                {session.proxy_enabled ? 'Proxy' : '直连'}
-              </span>
-            </button>
+            <div ref={proxyMenuRef} className="relative">
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setProxyPopoverOpen((v) => !v);
+                }}
+                title={
+                  proxyBroken
+                    ? `此终端已开启代理，但本地代理端口未监听 (${proxy.http_proxy}) — 点击查看状态或切回直连`
+                    : proxyHealthy
+                    ? `代理生效中 · ${proxyCheck?.ok ? `${proxyCheck.country ?? ''} ${proxyCheck.ip ?? ''} (${proxyCheck.latency_ms}ms)` : proxy.http_proxy} — 点击查看详情`
+                    : anyPortAlive
+                    ? `当前终端直连 · 本机代理在线 (${proxyCheck?.ok ? `${proxyCheck.country ?? ''} ${proxyCheck.ip ?? ''}` : proxy.http_proxy}) — 点击查看或切换`
+                    : '当前终端直连 · 本机代理未运行 — 点击查看状态'
+                }
+                className="h-6 px-2 rounded-full text-[10.5px] sf-mono font-medium inline-flex items-center gap-1.5 transition-all active:scale-[0.96] cursor-pointer"
+                style={{
+                  background: proxyBroken
+                    ? 'var(--hig-red-soft)'
+                    : proxyHealthy
+                    ? 'var(--hig-green-soft)'
+                    : 'var(--hig-glass-pill)',
+                  color: proxyBroken
+                    ? 'var(--hig-red)'
+                    : proxyHealthy
+                    ? 'var(--hig-green)'
+                    : 'var(--hig-label-secondary)',
+                  border: `1px solid ${
+                    proxyBroken
+                      ? 'var(--hig-red-border)'
+                      : proxyHealthy
+                      ? 'var(--hig-green-border)'
+                      : 'var(--hig-hairline)'
+                  }`,
+                }}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    proxyBroken ? 'hig-dot-attention' : proxyHealthy ? 'hig-dot-running' : ''
+                  }`}
+                  style={{
+                    background: proxyBroken
+                      ? 'var(--hig-red)'
+                      : proxyHealthy
+                      ? 'var(--hig-green)'
+                      : anyPortAlive
+                      ? 'transparent'
+                      : 'var(--hig-gray)',
+                    boxShadow:
+                      !session.proxy_enabled && anyPortAlive
+                        ? 'inset 0 0 0 1.5px var(--hig-green)'
+                        : undefined,
+                  }}
+                />
+                <span className="hidden @[340px]:inline truncate max-w-[145px]">
+                  {proxyBroken ? (
+                    '代理断开'
+                  ) : proxyHealthy ? (
+                    <>
+                      {proxyCheck?.ok && proxyCheck.country
+                        ? `代理 · ${proxyCheck.country}`
+                        : '代理在线'}
+                      {proxyCheck?.ok && proxyCheck.latency_ms > 0 && (
+                        <span className="hidden @[540px]:inline opacity-75">
+                          {' '}
+                          {proxyCheck.latency_ms}ms
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      直连
+                      <span
+                        className="hidden @[520px]:inline"
+                        style={{
+                          color: anyPortAlive
+                            ? 'var(--hig-green)'
+                            : 'var(--hig-label-tertiary)',
+                        }}
+                      >
+                        {anyPortAlive ? ' · 代理就绪' : ' · 代理离线'}
+                      </span>
+                    </>
+                  )}
+                </span>
+                <ChevronDown
+                  className={`w-2.5 h-2.5 opacity-65 transition-transform duration-200 hidden @[460px]:inline ${
+                    proxyPopoverOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {proxyPresence.mounted && (
+                <div
+                  data-state={proxyPresence.state}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className="hig-popover absolute right-0 top-8 z-40 w-72 rounded-2xl hig-sheet p-3 space-y-2.5"
+                >
+                  {/* Row 1: Current Session Proxy Switch */}
+                  <div
+                    className="p-2.5 rounded-xl flex items-center justify-between gap-2"
+                    style={{
+                      background: 'var(--hig-row-hover)',
+                      border: '1px solid var(--hig-hairline)',
+                    }}
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div
+                        className="text-[12px] font-semibold flex items-center gap-1.5"
+                        style={{ color: 'var(--hig-label-primary)' }}
+                      >
+                        <Globe
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{
+                            color: proxyBroken
+                              ? 'var(--hig-red)'
+                              : session.proxy_enabled
+                              ? 'var(--hig-green)'
+                              : 'var(--hig-label-secondary)',
+                          }}
+                        />
+                        <span>{session.proxy_enabled ? '当前终端：代理通道' : '当前终端：直连模式'}</span>
+                      </div>
+                      <div className="text-[10.5px]" style={{ color: 'var(--hig-label-tertiary)' }}>
+                        {session.kind === 'shell'
+                          ? '切换后将在当前 Shell 原地生效'
+                          : '切换后将自动重启当前 Agent'}
+                      </div>
+                    </div>
+                    <HigSwitch
+                      checked={session.proxy_enabled}
+                      onChange={() => onToggleProxy()}
+                      ariaLabel="切换当前终端代理"
+                    />
+                  </div>
+
+                  {/* Row 2: Live Local Proxy Port Health (4s heartbeat) */}
+                  <div className="space-y-1.5">
+                    <div
+                      className="text-[10.5px] font-medium flex items-center justify-between"
+                      style={{ color: 'var(--hig-label-secondary)' }}
+                    >
+                      <span>本机代理端口实时探测</span>
+                      <span
+                        className="sf-mono text-[10px]"
+                        style={{
+                          color: anyPortAlive ? 'var(--hig-green)' : 'var(--hig-orange)',
+                        }}
+                      >
+                        {anyPortAlive ? '服务在线' : '未监听'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 text-[10.5px] sf-mono">
+                      <div
+                        className="px-2 py-1.5 rounded-lg flex items-center justify-between gap-1"
+                        style={{
+                          background: 'var(--hig-row-hover)',
+                          border: '1px solid var(--hig-hairline)',
+                        }}
+                      >
+                        <span className="truncate" style={{ color: 'var(--hig-label-secondary)' }}>
+                          HTTP {proxyHealth?.http_addr?.split(':')[1] ?? '-'}
+                        </span>
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{
+                            background: proxyHealth?.http_alive
+                              ? 'var(--hig-green)'
+                              : 'var(--hig-red)',
+                          }}
+                          title={proxyHealth?.http_alive ? '监听中' : '未监听'}
+                        />
+                      </div>
+                      <div
+                        className="px-2 py-1.5 rounded-lg flex items-center justify-between gap-1"
+                        style={{
+                          background: 'var(--hig-row-hover)',
+                          border: '1px solid var(--hig-hairline)',
+                        }}
+                      >
+                        <span className="truncate" style={{ color: 'var(--hig-label-secondary)' }}>
+                          SOCKS {proxyHealth?.socks_addr?.split(':')[1] ?? '-'}
+                        </span>
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{
+                            background: proxyHealth?.socks_alive
+                              ? 'var(--hig-green)'
+                              : 'var(--hig-red)',
+                          }}
+                          title={proxyHealth?.socks_alive ? '监听中' : '未监听'}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Row 3: Public Egress Telemetry */}
+                  <div
+                    className="p-2.5 rounded-xl space-y-1 text-[11px]"
+                    style={{
+                      background: 'var(--hig-terminal-bg)',
+                      border: '1px solid var(--hig-hairline)',
+                    }}
+                  >
+                    {checkingProxy ? (
+                      <div
+                        className="flex items-center gap-1.5"
+                        style={{ color: 'var(--hig-blue)' }}
+                      >
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>正在检测代理公网出口…</span>
+                      </div>
+                    ) : anyPortAlive && proxyCheck?.ok ? (
+                      <>
+                        <div className="flex items-center justify-between gap-2 sf-mono">
+                          <span style={{ color: 'var(--hig-label-primary)' }}>
+                            {proxyCheck.ip || '-'}
+                          </span>
+                          <span style={{ color: 'var(--hig-green)' }}>
+                            {proxyCheck.latency_ms} ms
+                          </span>
+                        </div>
+                        <div
+                          className="text-[10.5px] truncate"
+                          style={{ color: 'var(--hig-label-secondary)' }}
+                        >
+                          {[proxyCheck.city, proxyCheck.region, proxyCheck.country]
+                            .filter(Boolean)
+                            .join(', ') || '未知地区'}
+                        </div>
+                        {proxyCheck.org && (
+                          <div
+                            className="text-[10px] truncate"
+                            style={{ color: 'var(--hig-label-tertiary)' }}
+                          >
+                            {proxyCheck.org}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div style={{ color: 'var(--hig-orange)' }} className="text-[11px]">
+                        {anyPortAlive
+                          ? proxyCheck?.error || '尚未检测出口 IP，点击下方刷新'
+                          : '本地代理端口未监听，请确认代理客户端已启动'}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Row 4: Quick Actions */}
+                  <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                    <button
+                      disabled={checkingProxy}
+                      onClick={() => onRunProxyCheck()}
+                      className="hig-capsule flex-1 h-7 px-2.5 text-[11px] font-medium inline-flex items-center justify-center gap-1 disabled:opacity-45 cursor-pointer"
+                      style={{ color: 'var(--hig-blue)' }}
+                    >
+                      <RefreshCw className={`w-3 h-3 ${checkingProxy ? 'animate-spin' : ''}`} />
+                      刷新出口
+                    </button>
+                    <button
+                      onClick={() => {
+                        setProxyPopoverOpen(false);
+                        onOpenProxySettings();
+                      }}
+                      className="hig-capsule flex-1 h-7 px-2.5 text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
+                      style={{ color: 'var(--hig-label-primary)' }}
+                    >
+                      <SlidersHorizontal className="w-3 h-3" />
+                      代理设置
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
 
           {session.inject_comms && (

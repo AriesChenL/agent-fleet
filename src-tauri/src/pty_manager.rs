@@ -29,6 +29,8 @@ pub trait EventSink: Send + Sync {
     fn emit_session_update(&self, session: SessionInfo);
     fn emit_session_removed(&self, session_id: String);
     fn emit_message(&self, msg: fleet_core::AgentMessage);
+    fn emit_proxy_health(&self, health: fleet_core::ProxyHealth);
+    fn emit_proxy_egress(&self, result: fleet_core::ProxyCheckResult);
 }
 
 pub struct NoopEventSink;
@@ -37,6 +39,8 @@ impl EventSink for NoopEventSink {
     fn emit_session_update(&self, _session: SessionInfo) {}
     fn emit_session_removed(&self, _session_id: String) {}
     fn emit_message(&self, _msg: fleet_core::AgentMessage) {}
+    fn emit_proxy_health(&self, _health: fleet_core::ProxyHealth) {}
+    fn emit_proxy_egress(&self, _result: fleet_core::ProxyCheckResult) {}
 }
 
 struct SessionRuntime {
@@ -260,6 +264,13 @@ impl PtyManager {
                                     &chunk,
                                 );
                                 if let Some(preview) = latest_meaningful_line(&rt.text_lines, &rt.partial_line) {
+                                    // Sense manual `proxyon` / `proxyoff` commands run inside a shell
+                                    let low = preview.to_lowercase();
+                                    if low.contains("proxy on ->") || low.starts_with("export http_proxy=") {
+                                        rt.info.proxy_enabled = true;
+                                    } else if low.contains("proxy off") || low.starts_with("unset http_proxy") {
+                                        rt.info.proxy_enabled = false;
+                                    }
                                     rt.info.last_preview = preview;
                                 }
                                 rt.last_output_at = Instant::now();

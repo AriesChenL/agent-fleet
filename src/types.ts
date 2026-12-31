@@ -130,6 +130,14 @@ export interface ProxyConfig {
   auto_check_on_startup: boolean;
 }
 
+export interface ProxyHealth {
+  http_addr: string | null;
+  http_alive: boolean;
+  socks_addr: string | null;
+  socks_alive: boolean;
+  checked_at: number;
+}
+
 export interface ProxyCheckResult {
   ok: boolean;
   proxy_enabled: boolean;
@@ -160,6 +168,8 @@ export interface BootstrapState {
   sessions: SessionInfo[];
   messages: AgentMessage[];
   config: AppConfig;
+  proxy_health: ProxyHealth;
+  proxy_egress: ProxyCheckResult | null;
   ipc_url: string;
   fleet_cli_path: string | null;
   available_clis: Record<string, boolean>;

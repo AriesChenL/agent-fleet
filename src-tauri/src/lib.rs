@@ -6,7 +6,7 @@ pub mod pty_manager;
 
 use broker::{start_ipc_server, MessageBroker};
 use commands::AppState;
-use fleet_core::{AgentMessage, SessionInfo};
+use fleet_core::{AgentMessage, ProxyCheckResult, ProxyHealth, SessionInfo};
 use parking_lot::RwLock;
 use pty_manager::{EventSink, PtyDataEvent, PtyManager};
 use std::sync::Arc;
@@ -34,6 +34,14 @@ impl EventSink for TauriEventSink {
     fn emit_message(&self, msg: AgentMessage) {
         let _ = self.app.emit("fleet://message", msg);
     }
+
+    fn emit_proxy_health(&self, health: ProxyHealth) {
+        let _ = self.app.emit("fleet://proxy-health", health);
+    }
+
+    fn emit_proxy_egress(&self, result: ProxyCheckResult) {
+        let _ = self.app.emit("fleet://proxy-egress", result);
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -48,7 +56,10 @@ pub fn run() {
             let fleet_bin = launcher::resolve_fleet_cli_path();
 
             let cfg = Arc::new(RwLock::new(config::load_config()));
-            let pty = Arc::new(PtyManager::new(token, fleet_bin, cfg.clone(), sink));
+            let initial_health = config::probe_proxy_health(&cfg.read().proxy);
+            let proxy_health = Arc::new(RwLock::new(initial_health));
+            let proxy_egress = Arc::new(RwLock::new(None));
+            let pty = Arc::new(PtyManager::new(token, fleet_bin, cfg.clone(), sink.clone()));
             let broker = Arc::new(MessageBroker::new(pty.clone()));
 
             // Start the local IPC HTTP broker on loopback
@@ -68,10 +79,84 @@ pub fn run() {
                 }
             });
 
+            // Background real-time local proxy health watcher (4s local TCP probe, zero external spam).
+            // Automatically runs one egress IP check when local proxy ports transition offline -> online.
+            let cfg_proxy = cfg.clone();
+            let health_state = proxy_health.clone();
+            let egress_state = proxy_egress.clone();
+            let sink_proxy = sink.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut prev_any_alive: Option<bool> = None;
+                let mut prev_addrs: Option<(Option<String>, Option<String>)> = None;
+                let mut interval = tokio::time::interval(Duration::from_secs(4));
+                loop {
+                    interval.tick().await;
+                    let proxy_cfg = cfg_proxy.read().proxy.clone();
+                    let probe_cfg = proxy_cfg.clone();
+                    let Ok(health) =
+                        tokio::task::spawn_blocking(move || config::probe_proxy_health(&probe_cfg))
+                            .await
+                    else {
+                        continue;
+                    };
+
+                    let any_alive = health.http_alive || health.socks_alive;
+                    let cur_addrs = (health.http_addr.clone(), health.socks_addr.clone());
+                    let prev_health = health_state.read().clone();
+                    let changed = prev_health.http_alive != health.http_alive
+                        || prev_health.socks_alive != health.socks_alive
+                        || prev_health.http_addr != health.http_addr
+                        || prev_health.socks_addr != health.socks_addr;
+
+                    *health_state.write() = health.clone();
+                    if changed || prev_any_alive.is_none() {
+                        sink_proxy.emit_proxy_health(health.clone());
+                    }
+
+                    // Trigger egress check when proxy comes online for the first time or ports changed
+                    let became_online = any_alive
+                        && (prev_any_alive != Some(true) || prev_addrs.as_ref() != Some(&cur_addrs));
+                    if became_online {
+                        let mut check_cfg = proxy_cfg.clone();
+                        check_cfg.enabled = true;
+                        if let Ok(res) =
+                            tokio::task::spawn_blocking(move || config::check_proxy(&check_cfg))
+                                .await
+                        {
+                            *egress_state.write() = Some(res.clone());
+                            sink_proxy.emit_proxy_egress(res);
+                        }
+                    } else if !any_alive && prev_any_alive == Some(true) {
+                        // Proxy just went offline: clear stale OK egress so UI reflects offline immediately
+                        let offline_res = ProxyCheckResult {
+                            ok: false,
+                            proxy_enabled: true,
+                            ip: None,
+                            city: None,
+                            region: None,
+                            country: None,
+                            org: None,
+                            timezone: None,
+                            latency_ms: 0,
+                            raw_json: None,
+                            error: Some("本地代理端口已停止监听".into()),
+                            checked_at: chrono::Utc::now().timestamp_millis(),
+                        };
+                        *egress_state.write() = Some(offline_res.clone());
+                        sink_proxy.emit_proxy_egress(offline_res);
+                    }
+
+                    prev_any_alive = Some(any_alive);
+                    prev_addrs = Some(cur_addrs);
+                }
+            });
+
             app.manage(AppState {
                 pty,
                 broker,
                 config: cfg,
+                proxy_health,
+                proxy_egress,
             });
 
             Ok(())
@@ -429,5 +514,44 @@ mod tests {
         );
 
         pty.shutdown_all();
+    }
+
+    #[test]
+    fn proxy_health_probe_detects_listening_and_closed_ports() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let open_port = listener.local_addr().unwrap().port();
+        // Bind and immediately drop to get a port that is almost certainly closed
+        let closed_port = {
+            let tmp = std::net::TcpListener::bind("127.0.0.1:0").expect("bind temp port");
+            tmp.local_addr().unwrap().port()
+        };
+
+        let mut proxy_cfg = fleet_core::ProxyConfig::default();
+        proxy_cfg.http_proxy = format!("http://127.0.0.1:{open_port}");
+        proxy_cfg.https_proxy = format!("http://127.0.0.1:{open_port}");
+        proxy_cfg.all_proxy = format!("socks5://127.0.0.1:{closed_port}");
+
+        let health = config::probe_proxy_health(&proxy_cfg);
+        assert_eq!(
+            health.http_addr.as_deref(),
+            Some(format!("127.0.0.1:{open_port}").as_str())
+        );
+        assert_eq!(
+            health.socks_addr.as_deref(),
+            Some(format!("127.0.0.1:{closed_port}").as_str())
+        );
+        assert!(
+            !health.socks_alive,
+            "Expected closed SOCKS port to report offline"
+        );
+        // Only assert live loopback TCP connect when not restricted by an outbound network sandbox
+        if std::net::TcpStream::connect(("127.0.0.1", open_port)).is_ok() {
+            assert!(
+                health.http_alive,
+                "Expected listening HTTP port to report alive"
+            );
+        }
+
+        drop(listener);
     }
 }
