@@ -11,10 +11,12 @@ import type {
   ProxyConfig,
   ProxyHealth,
   PtyDataEvent,
+  ResourceMetrics,
   SendMessageRequest,
   SendMessageResponse,
   SessionInfo,
   SpawnSessionRequest,
+  StorageCleanupResult,
 } from './types';
 
 export function isTauriRuntime(): boolean {
@@ -134,6 +136,10 @@ export const fleetApi = {
 
   checkProxy: (proxyOverride?: ProxyConfig | null): Promise<ProxyCheckResult> =>
     invoke('check_proxy', { proxyOverride: proxyOverride ?? null }),
+
+  getResourceMetrics: (): Promise<ResourceMetrics> => invoke('get_resource_metrics'),
+
+  cleanupStorage: (): Promise<StorageCleanupResult> => invoke('cleanup_storage'),
 
   pickFolder: async (defaultPath?: string): Promise<string | null> => {
     if (!isTauriRuntime()) return null;

@@ -2,6 +2,7 @@ pub mod broker;
 pub mod commands;
 pub mod config;
 pub mod launcher;
+pub mod metrics;
 pub mod pty_manager;
 
 use broker::{start_ipc_server, MessageBroker};
@@ -194,6 +195,8 @@ pub fn run() {
             commands::peek_session,
             commands::save_config,
             commands::check_proxy,
+            commands::get_resource_metrics,
+            commands::cleanup_storage,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Agent Fleet");
@@ -565,5 +568,21 @@ mod tests {
         }
 
         drop(listener);
+    }
+
+    #[test]
+    fn resource_metrics_reports_memory_and_storage() {
+        let cfg = Arc::new(RwLock::new(config::default_config()));
+        let pty = Arc::new(PtyManager::new(
+            "metrics-token".into(),
+            None,
+            cfg,
+            Arc::new(NoopEventSink),
+        ));
+        let broker = Arc::new(MessageBroker::new(pty.clone()));
+        let m = metrics::collect_resource_metrics(&pty, &broker);
+        assert!(!m.config_dir_path.is_empty());
+        assert!(m.app_bundle_bytes > 0, "Expected binary/app size > 0");
+        assert!(m.collected_at > 0);
     }
 }

@@ -181,6 +181,36 @@ export interface PtyDataEvent {
   data_b64: string;
 }
 
+export interface SessionResourceUsage {
+  session_id: string;
+  session_name: string;
+  kind: AgentKind;
+  rss_bytes: number;
+  process_count: number;
+  buffer_bytes: number;
+}
+
+export interface ResourceMetrics {
+  app_rss_bytes: number;
+  agents_rss_bytes: number;
+  total_rss_bytes: number;
+  rust_buffers_bytes: number;
+  total_process_count: number;
+  sessions: SessionResourceUsage[];
+  config_dir_path: string;
+  config_dir_bytes: number;
+  temp_files_count: number;
+  temp_files_bytes: number;
+  app_bundle_bytes: number;
+  total_data_bytes: number;
+  collected_at: number;
+}
+
+export interface StorageCleanupResult {
+  removed_files: number;
+  freed_bytes: number;
+}
+
 /* Apple HIG Theme-Aware System Semantic Accents per CLI family */
 export const AGENT_META: Record<
   AgentKind,

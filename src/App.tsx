@@ -892,6 +892,7 @@ export default function App() {
         onToggleComms={() => setCommsOpen((v) => !v)}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onSelectSession={selectSession}
+        onNotify={showToast}
       />
 
       {/* Apple HIG Floating Three-Column Workspace (Smooth Sidebars, Zero Clipped Shadows!) */}

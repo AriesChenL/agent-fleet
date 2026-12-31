@@ -1,12 +1,14 @@
 use crate::broker::MessageBroker;
 use crate::config;
 use crate::launcher::detect_available_clis;
+use crate::metrics;
 use crate::pty_manager::PtyManager;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use fleet_core::{
     AgentKind, AgentMessage, AppConfig, PeekResponse, ProxyCheckResult, ProxyConfig, ProxyHealth,
-    SendMessageRequest, SendMessageResponse, SessionInfo, SpawnSessionRequest,
+    ResourceMetrics, SendMessageRequest, SendMessageResponse, SessionInfo, SpawnSessionRequest,
+    StorageCleanupResult,
 };
 use parking_lot::RwLock;
 use serde::Serialize;
@@ -391,4 +393,21 @@ fn proxy_override_is_default_check(cfg: &ProxyConfig) -> bool {
     !cfg.http_proxy.trim().is_empty()
         || !cfg.https_proxy.trim().is_empty()
         || !cfg.all_proxy.trim().is_empty()
+}
+
+#[tauri::command]
+pub async fn get_resource_metrics(state: State<'_, AppState>) -> Result<ResourceMetrics, String> {
+    let pty = state.pty.clone();
+    let broker = state.broker.clone();
+    tokio::task::spawn_blocking(move || metrics::collect_resource_metrics(&pty, &broker))
+        .await
+        .map_err(|e| format!("Failed to collect resource metrics: {}", e))
+}
+
+#[tauri::command]
+pub async fn cleanup_storage(state: State<'_, AppState>) -> Result<StorageCleanupResult, String> {
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || metrics::cleanup_stale_temp_files(&pty))
+        .await
+        .map_err(|e| format!("Failed to cleanup storage: {}", e))
 }

@@ -10,11 +10,15 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-pub fn config_file_path() -> PathBuf {
+pub fn config_dir() -> PathBuf {
     let base = dirs::config_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("agent-fleet").join("config.json")
+    base.join("agent-fleet")
+}
+
+pub fn config_file_path() -> PathBuf {
+    config_dir().join("config.json")
 }
 
 pub fn default_home_dir() -> String {

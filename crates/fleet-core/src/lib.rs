@@ -330,3 +330,46 @@ pub mod env_keys {
     pub const SESSION_NAME: &str = "FLEET_SESSION_NAME";
     pub const WORKSPACE: &str = "FLEET_WORKSPACE";
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionResourceUsage {
+    pub session_id: String,
+    pub session_name: String,
+    pub kind: AgentKind,
+    pub rss_bytes: u64,
+    pub process_count: u32,
+    pub buffer_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceMetrics {
+    /// Resident memory of Agent Fleet main process + WebView helper processes
+    pub app_rss_bytes: u64,
+    /// Resident memory of all running CLI agent subtrees (Claude/Codex/Antigravity/Shell/MCP)
+    pub agents_rss_bytes: u64,
+    /// Total resident memory (app + all running agent subtrees)
+    pub total_rss_bytes: u64,
+    /// In-memory Rust PTY replay buffers, line buffers, and message broker history
+    pub rust_buffers_bytes: u64,
+    /// Total active processes across app + agent trees
+    pub total_process_count: u32,
+    /// Per-session memory breakdown (sorted descending by rss_bytes)
+    pub sessions: Vec<SessionResourceUsage>,
+    /// User config & data directory (~/.agent-fleet)
+    pub config_dir_path: String,
+    pub config_dir_bytes: u64,
+    /// Runtime temp MCP config files (/tmp/agent-fleet-mcp-*.json)
+    pub temp_files_count: u32,
+    pub temp_files_bytes: u64,
+    /// Installed application bundle / binary footprint on disk
+    pub app_bundle_bytes: u64,
+    /// Total user data + temp cache storage bytes
+    pub total_data_bytes: u64,
+    pub collected_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageCleanupResult {
+    pub removed_files: u32,
+    pub freed_bytes: u64,
+}

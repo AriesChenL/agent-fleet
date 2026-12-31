@@ -493,6 +493,19 @@ class TerminalRegistry {
     for (const cb of entry.scrollListeners) cb(false);
   }
 
+  clearAllScrollbacks(): number {
+    let cleared = 0;
+    for (const entry of this.map.values()) {
+      if (entry.opened) {
+        entry.term.clear();
+        entry.lastScrolledUp = false;
+        for (const cb of entry.scrollListeners) cb(false);
+        cleared += 1;
+      }
+    }
+    return cleared;
+  }
+
   scrollToBottom(sessionId: string) {
     const entry = this.map.get(sessionId);
     if (!entry?.opened) return;

@@ -27,6 +27,7 @@ import type {
   ThemeMode,
 } from '../types';
 import { HigSegmentedControl } from './HigControls';
+import { ResourceMonitorPill } from './ResourceMonitorPill';
 
 interface TopBarProps {
   sessions: SessionInfo[];
@@ -50,6 +51,7 @@ interface TopBarProps {
   onToggleComms: () => void;
   onToggleTheme: () => void;
   onSelectSession: (id: string) => void;
+  onNotify: (msg: string) => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -74,6 +76,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleComms,
   onToggleTheme,
   onSelectSession,
+  onNotify,
 }) => {
   const mod = isMac ? '⌘' : 'Ctrl+';
   const runningCount = sessions.filter((s) => s.status === 'running').length;
@@ -270,6 +273,13 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
           );
         })()}
+
+        {/* Real-Time Memory & Storage Monitor Capsule */}
+        <ResourceMonitorPill
+          sessionCount={sessions.length}
+          onSelectSession={onSelectSession}
+          onNotify={onNotify}
+        />
 
         {/* Plain Terminal Capsule with Spring Popover */}
         <div ref={shellMenuRef} className="relative">

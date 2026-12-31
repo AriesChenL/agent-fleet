@@ -39,6 +39,21 @@ impl MessageBroker {
         self.inboxes.write().remove(session_id);
     }
 
+    pub fn approx_memory_bytes(&self) -> u64 {
+        let msg_size = |m: &AgentMessage| -> u64 {
+            (m.id.len() + m.from_id.len() + m.from_name.len() + m.to_id.len() + m.to_name.len() + m.content.len() + 96) as u64
+        };
+        let hist_bytes: u64 = self.messages.read().iter().map(msg_size).sum();
+        let inbox_bytes: u64 = self
+            .inboxes
+            .read()
+            .values()
+            .flat_map(|q| q.iter())
+            .map(msg_size)
+            .sum();
+        hist_bytes + inbox_bytes
+    }
+
     pub fn list_messages(&self) -> Vec<AgentMessage> {
         self.messages.read().clone()
     }

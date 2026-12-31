@@ -473,6 +473,54 @@ impl PtyManager {
             .collect()
     }
 
+    /// Lightweight snapshot of live sessions' PIDs, PGIDs, Rust buffer sizes, and active temp files
+    /// for real-time memory & storage telemetry.
+    pub fn resource_snapshots(
+        &self,
+    ) -> (
+        Vec<(String, String, fleet_core::AgentKind, Option<u32>, Option<i32>, u64)>,
+        std::collections::HashSet<PathBuf>,
+    ) {
+        let runtimes: Vec<Arc<Mutex<SessionRuntime>>> = {
+            let order = self.order.read();
+            let map = self.sessions.read();
+            order.iter().filter_map(|id| map.get(id).cloned()).collect()
+        };
+        let mut out = Vec::with_capacity(runtimes.len());
+        let mut temp_set = std::collections::HashSet::new();
+        for rt in runtimes {
+            let guard = rt.lock();
+            if guard.closed.load(Ordering::Acquire) {
+                continue;
+            }
+            let text_bytes: u64 = guard.text_lines.iter().map(|s| s.capacity() as u64).sum();
+            let buf_bytes =
+                guard.replay_buf.len() as u64 + text_bytes + guard.partial_line.capacity() as u64;
+            for p in &guard.temp_files {
+                temp_set.insert(p.clone());
+            }
+            let live_pid = if guard.info.status == SessionStatus::Exited {
+                None
+            } else {
+                guard.child_pid
+            };
+            let live_pgid = if guard.info.status == SessionStatus::Exited {
+                None
+            } else {
+                guard.pgid
+            };
+            out.push((
+                guard.info.id.clone(),
+                guard.info.name.clone(),
+                guard.info.kind.clone(),
+                live_pid,
+                live_pgid,
+                buf_bytes,
+            ));
+        }
+        (out, temp_set)
+    }
+
     pub fn get_session(&self, id: &str) -> Option<SessionInfo> {
         self.sessions.read().get(id).map(|rt| rt.lock().info.clone())
     }
