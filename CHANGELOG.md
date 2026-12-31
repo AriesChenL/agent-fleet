@@ -5,6 +5,30 @@ All notable changes to **Agent Fleet** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-31
+
+### Added
+- **Real-Time Proxy Health & Egress Awareness**: 4-second local TCP heartbeat probe for HTTP & SOCKS5 proxy ports (zero external traffic), automatic egress IP check on online transition, live manual `proxyon`/`proxyoff` sensing, and an Apple HIG Control-Center-style proxy inspector popover in each terminal pane header.
+- **Double-Click Inline Rename**: Double-click any sidebar session or workspace group to rename inline; clicking anywhere outside auto-saves and exits edit mode.
+
+### Performance & Long-Running Stability
+- **Rust Backend Leak & Throughput Overhaul**:
+  - Added 10 ms / 32 KiB bounded PTY output coalescing (`sync_channel(64)`) to prevent IPC event storms under 10–20+ streaming agents;
+  - Fixed Unix process-group termination (`killpg` + async child reaper) and immediate master/writer FD release on close & natural exit, eliminating orphaned sub-agents, `<defunct>` zombies, leaked reader threads, and ghost session resurrection;
+  - Capped per-session `MessageBroker.inboxes` (200 msgs) and evicted them on session close;
+  - Eliminated idle watchdog scanning churn and moved `.git` branch refreshes & heavy Tauri commands (`write_pty`, `spawn_session`, `get_session_replay`, `close_session`, `save_config`, etc.) off the UI thread.
+- **xterm.js WebGL & Long-Context Scrolling Overhaul**:
+  - Added explicit `detach()` lifecycle releasing `WebglAddon` + `WEBGL_lose_context` when terminals leave the DOM, capping active WebGL contexts to visible panes (≤ 4) even with 20–50+ open sessions;
+  - Added rAF write coalescing for visible terminals and byte-capped background buffering (zero background main-thread VT parsing overhead + zombie resurrection guard);
+  - Preserved exact scroll position across tab/layout switches (fixing WKWebView `scrollTop = 0` jump-to-top);
+  - Removed `backdrop-filter: blur(40px)` from in-terminal search & "Scroll to Bottom" overlays over live WebGL canvases, deduplicated scroll notifications, deduplicated `SIGWINCH` resizes, and added debounced incremental search (`fastScrollModifier: 'shift'`).
+- **React & GPU Compositing**:
+  - Batched preview-only `session-update` events (200 ms), gated closed `MessageDrawer` / `CommandPalette` work, stabilized `useShortcuts` & sidebar edit listeners, fixed StrictMode async `listen()` race, and replaced non-composited `box-shadow` dot animations with GPU-composited opacity/transform pulses.
+
+### Fixed
+- Eliminated sidebar group header hover layout bounce and rounded-corner shadow square clipping in Light & Dark modes.
+- Moved CI `test` job to `ubuntu-latest` and consolidated macOS arm64 + x64 packaging into a single macOS runner job so GitHub Releases reliably build and upload `.dmg`, `.exe`, and `.msi` installers without runner queue timeouts.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added

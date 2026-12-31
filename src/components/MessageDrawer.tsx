@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AgentMessage, DeliveryMode, SessionInfo } from '../types';
+import { usePresence } from '../hooks/usePresence';
 import { HigSwitch } from './HigControls';
 
 interface MessageDrawerProps {
@@ -36,7 +37,7 @@ function formatTime(ts: number) {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
-export const MessageDrawer: React.FC<MessageDrawerProps> = ({
+export const MessageDrawer: React.FC<MessageDrawerProps> = React.memo(({
   open,
   sessions,
   messages,
@@ -46,6 +47,7 @@ export const MessageDrawer: React.FC<MessageDrawerProps> = ({
   onNotify,
   onSend,
 }) => {
+  const { mounted } = usePresence(open, 340);
   const [fromId, setFromId] = useState<string>('human');
   const [target, setTarget] = useState<string>(defaultTarget.name || '*');
   const [content, setContent] = useState('');
@@ -76,11 +78,12 @@ export const MessageDrawer: React.FC<MessageDrawerProps> = ({
     }
   }, [sessions, target, fromId]);
 
+  const lastMessageId = messages[messages.length - 1]?.id;
   useEffect(() => {
     if (open) {
       endRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages.length, open]);
+  }, [lastMessageId, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -129,6 +132,7 @@ export const MessageDrawer: React.FC<MessageDrawerProps> = ({
       aria-hidden={!open}
       className="hig-drawer-shell shrink-0"
     >
+      {mounted && (
       <div className="hig-drawer-inner hig-glass rounded-2xl flex flex-col overflow-hidden">
         {/* Inspector Header */}
         <div
@@ -490,6 +494,7 @@ export const MessageDrawer: React.FC<MessageDrawerProps> = ({
           </div>
         </form>
       </div>
+      )}
     </aside>
   );
-};
+});

@@ -277,30 +277,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
     onRefocusTerminal();
   };
 
+  // Keep latest draft values in a ref so click-outside listeners never re-register per keystroke
+  const editDraftRef = useRef({ editName, editRole, editWorkspace, editGroupName });
+  editDraftRef.current = { editName, editRole, editWorkspace, editGroupName };
+
   // Click anywhere outside inline session rename -> auto-save & exit edit mode
   useEffect(() => {
     if (!editingId) return;
     const onOutside = (e: MouseEvent) => {
       if (editRowRef.current && !editRowRef.current.contains(e.target as Node)) {
+        const d = editDraftRef.current;
         onRenameSession(editingId, {
-          name: editName,
-          role: editRole,
-          workspace: editWorkspace,
+          name: d.editName,
+          role: d.editRole,
+          workspace: d.editWorkspace,
         });
         setEditingId(null);
       }
     };
     window.addEventListener('mousedown', onOutside, true);
     return () => window.removeEventListener('mousedown', onOutside, true);
-  }, [editingId, editName, editRole, editWorkspace, onRenameSession]);
+  }, [editingId, onRenameSession]);
 
   // Click anywhere outside inline group rename -> auto-save & exit edit mode
   useEffect(() => {
     if (!editingGroup) return;
     const onOutside = (e: MouseEvent) => {
       if (editGroupRef.current && !editGroupRef.current.contains(e.target as Node)) {
-        if (editGroupName.trim() && editGroupName.trim() !== editingGroup) {
-          onRenameGroup(editingGroup, editGroupName.trim());
+        const trimmed = editDraftRef.current.editGroupName.trim();
+        if (trimmed && trimmed !== editingGroup) {
+          onRenameGroup(editingGroup, trimmed);
         }
         setEditingGroup(null);
         setEditGroupName('');
@@ -308,7 +314,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
     window.addEventListener('mousedown', onOutside, true);
     return () => window.removeEventListener('mousedown', onOutside, true);
-  }, [editingGroup, editGroupName, onRenameGroup]);
+  }, [editingGroup, onRenameGroup]);
 
   // Click anywhere outside new group box -> collapse cleanly
   useEffect(() => {

@@ -56,7 +56,13 @@ pub fn run() {
             let fleet_bin = launcher::resolve_fleet_cli_path();
 
             let cfg = Arc::new(RwLock::new(config::load_config()));
-            let initial_health = config::probe_proxy_health(&cfg.read().proxy);
+            let initial_health = fleet_core::ProxyHealth {
+                http_addr: None,
+                http_alive: false,
+                socks_addr: None,
+                socks_alive: false,
+                checked_at: 0,
+            };
             let proxy_health = Arc::new(RwLock::new(initial_health));
             let proxy_egress = Arc::new(RwLock::new(None));
             let pty = Arc::new(PtyManager::new(token, fleet_bin, cfg.clone(), sink.clone()));
@@ -66,16 +72,22 @@ pub fn run() {
             let pty_ipc = pty.clone();
             let broker_ipc = broker.clone();
             tauri::async_runtime::block_on(async move {
-                let _ = start_ipc_server(pty_ipc, broker_ipc).await;
+                if let Err(e) = start_ipc_server(pty_ipc, broker_ipc).await {
+                    eprintln!("[agent-fleet] failed to start IPC server: {e:#}");
+                }
             });
 
-            // Background status & attention watchdog (500ms tick)
+            // Background status & attention watchdog (500ms tick, offloaded from async worker)
             let pty_watch = pty.clone();
             tauri::async_runtime::spawn(async move {
                 let mut interval = tokio::time::interval(Duration::from_millis(500));
                 loop {
                     interval.tick().await;
-                    pty_watch.tick_status_watchdog();
+                    let pty_inner = pty_watch.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        pty_inner.tick_status_watchdog();
+                    })
+                    .await;
                 }
             });
 

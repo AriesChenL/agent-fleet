@@ -65,7 +65,7 @@ interface TerminalPaneProps {
   onNotify: (msg: string) => void;
 }
 
-export const TerminalPane: React.FC<TerminalPaneProps> = ({
+export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
   session,
   allSessions,
   presets,
@@ -94,6 +94,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const proxyMenuRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchTimerRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
 
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [proxyPopoverOpen, setProxyPopoverOpen] = useState(false);
@@ -177,7 +179,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       if (resizeTimer) window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
         terminalRegistry.fitAndSync(entry);
-      }, 60);
+      }, 110);
     });
     observer.observe(el);
 
@@ -185,8 +187,16 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       if (resizeTimer) window.clearTimeout(resizeTimer);
       observer.disconnect();
       unsubScroll();
+      terminalRegistry.detach(session.id);
     };
   }, [session.id]);
+
+  useEffect(() => {
+    return () => {
+      if (searchTimerRef.current) window.clearTimeout(searchTimerRef.current);
+      if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (focused && !searchOpen) {
@@ -211,7 +221,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     navigator.clipboard?.writeText(`@${session.name}`).catch(() => {});
     setCopied(true);
     onNotify(`已复制 @${session.name}`);
-    window.setTimeout(() => setCopied(false), 1400);
+    if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = window.setTimeout(() => setCopied(false), 1400);
   };
 
   const runSearch = (direction: 'next' | 'prev') => {
@@ -847,12 +858,12 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         </div>
       </div>
 
-      {/* Floating Apple Liquid Glass Terminal Search Bar (⌘F) */}
+      {/* Floating Terminal Search Bar (⌘F) — zero backdrop-filter over live WebGL canvas */}
       {searchPresence.mounted && (
         <div
           data-state={searchPresence.state}
           onMouseDown={(e) => e.stopPropagation()}
-          className="hig-popover absolute right-3 top-11 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl hig-sheet"
+          className="hig-popover absolute right-3 top-11 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl hig-overlay-surface"
         >
           <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--hig-label-tertiary)' }} />
           <input
@@ -861,13 +872,16 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             onChange={(e) => {
               const v = e.target.value;
               setSearchQuery(v);
-              if (v) {
-                const ok = terminalRegistry.findNext(session.id, v);
-                setSearchMiss(!ok);
-              } else {
+              if (searchTimerRef.current) window.clearTimeout(searchTimerRef.current);
+              if (!v) {
                 terminalRegistry.clearSearch(session.id);
                 setSearchMiss(false);
+                return;
               }
+              searchTimerRef.current = window.setTimeout(() => {
+                const ok = terminalRegistry.findNext(session.id, v, true);
+                setSearchMiss(!ok);
+              }, 90);
             }}
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
@@ -922,14 +936,14 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         style={{ background: 'var(--hig-terminal-bg)' }}
       />
 
-      {/* Floating Scroll-to-Bottom Pill when scrolled up */}
+      {/* Floating Scroll-to-Bottom Pill when scrolled up — zero backdrop-filter over WebGL canvas */}
       {scrolledUp && (
         <button
           onClick={(e) => {
             e.stopPropagation();
             terminalRegistry.scrollToBottom(session.id);
           }}
-          className="hig-sheet hig-animate-bubble absolute right-3.5 bottom-3 z-20 h-7 px-3 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+          className="hig-overlay-surface hig-animate-bubble absolute right-3.5 bottom-3 z-20 h-7 px-3 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
           style={{ color: 'var(--hig-label-primary)' }}
         >
           <ArrowDown className="w-3 h-3" style={{ color: 'var(--hig-blue)' }} />
@@ -938,4 +952,4 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       )}
     </div>
   );
-};
+});

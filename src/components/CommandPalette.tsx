@@ -56,7 +56,7 @@ interface PaletteItem {
   run: () => void;
 }
 
-export const CommandPalette: React.FC<CommandPaletteProps> = ({
+export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(({
   open,
   isMac,
   sessions,
@@ -95,6 +95,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   }, [open]);
 
   const items = useMemo<PaletteItem[]>(() => {
+    if (!mounted) return [];
     const list: PaletteItem[] = [];
 
     // Prioritize needs_attention sessions at top
@@ -504,4 +505,4 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       </div>
     </div>
   );
-};
+});

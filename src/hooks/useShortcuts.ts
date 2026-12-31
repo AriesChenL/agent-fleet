@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 interface ShortcutHandlers {
   isMac: boolean;
@@ -19,12 +19,16 @@ interface ShortcutHandlers {
 }
 
 export function useShortcuts(handlers: ShortcutHandlers) {
+  const handlersRef = useRef(handlers);
+  handlersRef.current = handlers;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const h = handlersRef.current;
       // On macOS, strictly require Command (metaKey) and NEVER hijack Control (ctrlKey),
       // so native terminal Ctrl+C / Ctrl+K / Ctrl+J / Ctrl+N / Ctrl+G / Ctrl+T / Ctrl+\ work untouched!
       // On Windows/Linux, use Ctrl+Shift for terminal-conflicting keys (or Ctrl for safe palette/digits).
-      const mod = handlers.isMac
+      const mod = h.isMac
         ? e.metaKey && !e.ctrlKey && !e.altKey
         : e.ctrlKey && !e.metaKey && !e.altKey;
       if (!mod) return;
@@ -32,60 +36,60 @@ export function useShortcuts(handlers: ShortcutHandlers) {
       const key = e.key.toLowerCase();
       if (key === 'k') {
         e.preventDefault();
-        handlers.onCommandPalette();
+        h.onCommandPalette();
       } else if (key === 'j') {
-        if (!handlers.isMac && !e.shiftKey) return;
+        if (!h.isMac && !e.shiftKey) return;
         e.preventDefault();
-        handlers.onJumpAttention();
+        h.onJumpAttention();
       } else if (key === 'g') {
-        if (!handlers.isMac && !e.shiftKey) return;
+        if (!h.isMac && !e.shiftKey) return;
         e.preventDefault();
-        handlers.onToggleOverview();
+        h.onToggleOverview();
       } else if (key === 'm' && e.shiftKey) {
         e.preventDefault();
-        handlers.onToggleComms();
+        h.onToggleComms();
       } else if (key === 'b' && !e.shiftKey) {
-        if (!handlers.isMac) return;
+        if (!h.isMac) return;
         e.preventDefault();
-        handlers.onToggleSidebar();
+        h.onToggleSidebar();
       } else if (key === 'f' && !e.shiftKey) {
-        if (!handlers.isMac) return;
+        if (!h.isMac) return;
         e.preventDefault();
-        handlers.onToggleSearch();
-      } else if (key === 'f' && e.shiftKey && !handlers.isMac) {
+        h.onToggleSearch();
+      } else if (key === 'f' && e.shiftKey && !h.isMac) {
         e.preventDefault();
-        handlers.onToggleSearch();
+        h.onToggleSearch();
       } else if (key === 'n' && !e.shiftKey) {
-        if (!handlers.isMac) return;
+        if (!h.isMac) return;
         e.preventDefault();
-        handlers.onNewSession();
+        h.onNewSession();
       } else if (key === 't') {
-        if (!handlers.isMac && !e.shiftKey) return;
+        if (!h.isMac && !e.shiftKey) return;
         e.preventDefault();
-        handlers.onNewShell(handlers.isMac ? e.shiftKey : false);
+        h.onNewShell(h.isMac ? e.shiftKey : false);
       } else if (key === 'w' && !e.shiftKey) {
-        if (!handlers.isMac) return;
+        if (!h.isMac) return;
         e.preventDefault();
-        handlers.onCloseActive();
+        h.onCloseActive();
       } else if (key === '\\') {
         e.preventDefault();
-        handlers.onToggleSplit();
+        h.onToggleSplit();
       } else if (key === '=' || key === '+') {
         e.preventDefault();
-        handlers.onZoomIn();
+        h.onZoomIn();
       } else if (key === '-') {
         e.preventDefault();
-        handlers.onZoomOut();
+        h.onZoomOut();
       } else if (key === '0' && !e.shiftKey) {
         e.preventDefault();
-        handlers.onZoomReset();
+        h.onZoomReset();
       } else if (!e.shiftKey && /^[1-9]$/.test(key)) {
         e.preventDefault();
-        handlers.onJumpIndex(parseInt(key, 10) - 1);
+        h.onJumpIndex(parseInt(key, 10) - 1);
       }
     };
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [handlers]);
+  }, []);
 }

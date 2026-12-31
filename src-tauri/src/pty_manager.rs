@@ -11,12 +11,17 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const MAX_REPLAY_BYTES: usize = 256 * 1024;
 const MAX_TEXT_LINES: usize = 400;
+const PTY_COALESCE_WINDOW_MS: u64 = 10;
+const PTY_COALESCE_MAX_BYTES: usize = 32 * 1024;
+const PTY_CHANNEL_CAPACITY: usize = 64;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PtyDataEvent {
@@ -45,13 +50,18 @@ impl EventSink for NoopEventSink {
 
 struct SessionRuntime {
     info: SessionInfo,
-    master: Box<dyn MasterPty + Send>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    child: Box<dyn Child + Send + Sync>,
+    master: Option<Box<dyn MasterPty + Send>>,
+    writer: Option<Arc<Mutex<Box<dyn Write + Send>>>>,
+    child: Option<Box<dyn Child + Send + Sync>>,
+    child_pid: Option<u32>,
+    pgid: Option<i32>,
+    closed: Arc<AtomicBool>,
     replay_buf: VecDeque<u8>,
     text_lines: VecDeque<String>,
     partial_line: String,
     pending_cr: bool,
+    output_seq: u64,
+    watchdog_checked_seq: u64,
     last_output_at: Instant,
     explicit_status_until: Option<Instant>,
     temp_files: Vec<PathBuf>,
@@ -166,6 +176,15 @@ impl PtyManager {
             .with_context(|| format!("Failed to spawn '{}'", prepared.program))?;
         drop(pair.slave);
 
+        let child_pid = child.process_id();
+        #[cfg(unix)]
+        let pgid = pair
+            .master
+            .process_group_leader()
+            .or_else(|| child_pid.map(|p| p as i32));
+        #[cfg(not(unix))]
+        let pgid: Option<i32> = None;
+
         let mut reader = pair
             .master
             .try_clone_reader()
@@ -205,16 +224,22 @@ impl PtyManager {
         };
 
         let initial_prompt = req.initial_prompt.clone();
+        let closed_flag = Arc::new(AtomicBool::new(false));
 
         let runtime = Arc::new(Mutex::new(SessionRuntime {
             info: info.clone(),
-            master: pair.master,
-            writer: writer.clone(),
-            child,
+            master: Some(pair.master),
+            writer: Some(writer.clone()),
+            child: Some(child),
+            child_pid,
+            pgid,
+            closed: closed_flag.clone(),
             replay_buf: VecDeque::with_capacity(64 * 1024),
             text_lines: VecDeque::with_capacity(MAX_TEXT_LINES),
             partial_line: String::new(),
             pending_cr: false,
+            output_seq: 0,
+            watchdog_checked_seq: 0,
             last_output_at: Instant::now(),
             explicit_status_until: None,
             temp_files: prepared.temp_files,
@@ -225,10 +250,53 @@ impl PtyManager {
         self.order.write().push(session_id.clone());
         self.sink.emit_session_update(info.clone());
 
+        // Bounded PTY output coalescer (merges bursts up to 10ms / 32 KiB per IPC frame)
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(PTY_CHANNEL_CAPACITY);
+        let sink_flush = self.sink.clone();
+        let sid_flush = session_id.clone();
+        let closed_flush = closed_flag.clone();
+        std::thread::Builder::new()
+            .name(format!("pty-flush-{}", &session_id[..8]))
+            .spawn(move || {
+                let mut acc: Vec<u8> = Vec::with_capacity(PTY_COALESCE_MAX_BYTES);
+                let window = Duration::from_millis(PTY_COALESCE_WINDOW_MS);
+                loop {
+                    let first = match rx.recv() {
+                        Ok(chunk) => chunk,
+                        Err(_) => break,
+                    };
+                    if closed_flush.load(Ordering::Acquire) {
+                        break;
+                    }
+                    acc.clear();
+                    acc.extend_from_slice(&first);
+                    let deadline = Instant::now() + window;
+                    while acc.len() < PTY_COALESCE_MAX_BYTES {
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        if rem.is_zero() {
+                            break;
+                        }
+                        match rx.recv_timeout(rem) {
+                            Ok(more) => acc.extend_from_slice(&more),
+                            Err(mpsc::RecvTimeoutError::Timeout) => break,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    if !acc.is_empty() && !closed_flush.load(Ordering::Acquire) {
+                        let b64 = BASE64.encode(&acc);
+                        sink_flush.emit_pty_data(PtyDataEvent {
+                            session_id: sid_flush.clone(),
+                            data_b64: b64,
+                        });
+                    }
+                }
+            })
+            .context("Failed to spawn PTY coalescer thread")?;
+
         // Spawn dedicated blocking reader thread for PTY output
         let sink = self.sink.clone();
-        let sid_clone = session_id.clone();
         let rt_clone = runtime.clone();
+        let closed_read = closed_flag.clone();
         std::thread::Builder::new()
             .name(format!("pty-reader-{}", &session_id[..8]))
             .spawn(move || {
@@ -238,22 +306,29 @@ impl PtyManager {
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
+                            if closed_read.load(Ordering::Acquire) {
+                                break;
+                            }
                             let slice = &buf[..n];
-                            let b64 = BASE64.encode(slice);
-                            sink.emit_pty_data(PtyDataEvent {
-                                session_id: sid_clone.clone(),
-                                data_b64: b64,
-                            });
+                            let _ = tx.send(slice.to_vec());
 
                             let should_emit = {
                                 let mut rt_guard = rt_clone.lock();
+                                if rt_guard.closed.load(Ordering::Acquire) {
+                                    break;
+                                }
                                 let rt = &mut *rt_guard;
-                                // Maintain circular replay buffer
-                                for &b in slice {
-                                    if rt.replay_buf.len() >= MAX_REPLAY_BYTES {
-                                        rt.replay_buf.pop_front();
+                                // Bulk circular replay buffer update (O(1) amortized, no byte-by-byte loop)
+                                if slice.len() >= MAX_REPLAY_BYTES {
+                                    rt.replay_buf.clear();
+                                    rt.replay_buf.extend(&slice[slice.len() - MAX_REPLAY_BYTES..]);
+                                } else {
+                                    let overflow =
+                                        (rt.replay_buf.len() + slice.len()).saturating_sub(MAX_REPLAY_BYTES);
+                                    if overflow > 0 {
+                                        rt.replay_buf.drain(..overflow);
                                     }
-                                    rt.replay_buf.push_back(b);
+                                    rt.replay_buf.extend(slice);
                                 }
                                 // Maintain plain-text line buffer for peek & preview
                                 let chunk = String::from_utf8_lossy(slice);
@@ -263,49 +338,72 @@ impl PtyManager {
                                     &mut rt.pending_cr,
                                     &chunk,
                                 );
-                                if let Some(preview) = latest_meaningful_line(&rt.text_lines, &rt.partial_line) {
-                                    // Sense manual `proxyon` / `proxyoff` commands run inside a shell
-                                    let low = preview.to_lowercase();
-                                    if low.contains("proxy on ->") || low.starts_with("export http_proxy=") {
-                                        rt.info.proxy_enabled = true;
-                                    } else if low.contains("proxy off") || low.starts_with("unset http_proxy") {
-                                        rt.info.proxy_enabled = false;
-                                    }
-                                    rt.info.last_preview = preview;
-                                }
+                                rt.output_seq = rt.output_seq.wrapping_add(1);
                                 rt.last_output_at = Instant::now();
                                 rt.info.last_activity_at = Utc::now().timestamp_millis();
 
                                 let prev_status = rt.info.status.clone();
+                                let prev_proxy = rt.info.proxy_enabled;
+                                let prev_preview = rt.info.last_preview.clone();
                                 if rt.explicit_status_until.map(|u| Instant::now() >= u).unwrap_or(true) {
                                     rt.info.status = SessionStatus::Running;
                                     rt.info.attention_reason = None;
                                 }
-                                let changed = prev_status != rt.info.status;
-                                if changed || last_emit.elapsed() >= Duration::from_millis(300) {
-                                    last_emit = Instant::now();
-                                    Some(rt.info.clone())
+                                let status_changed = prev_status != rt.info.status;
+                                if status_changed || last_emit.elapsed() >= Duration::from_millis(300) {
+                                    if let Some(preview) = latest_meaningful_line(&rt.text_lines, &rt.partial_line) {
+                                        // Sense manual `proxyon` / `proxyoff` commands run inside a shell
+                                        let low = preview.to_lowercase();
+                                        if low.contains("proxy on ->") || low.starts_with("export http_proxy=") {
+                                            rt.info.proxy_enabled = true;
+                                        } else if low.contains("proxy off") || low.starts_with("unset http_proxy") {
+                                            rt.info.proxy_enabled = false;
+                                        }
+                                        rt.info.last_preview = preview;
+                                    }
+                                    let meaningful_change = status_changed
+                                        || prev_proxy != rt.info.proxy_enabled
+                                        || prev_preview != rt.info.last_preview;
+                                    if meaningful_change {
+                                        last_emit = Instant::now();
+                                        Some(rt.info.clone())
+                                    } else {
+                                        None
+                                    }
                                 } else {
                                     None
                                 }
                             };
 
                             if let Some(updated) = should_emit {
-                                sink.emit_session_update(updated);
+                                if !closed_read.load(Ordering::Acquire) {
+                                    sink.emit_session_update(updated);
+                                }
                             }
                         }
                         Err(_) => break,
                     }
                 }
+                drop(tx);
 
-                // Process exited
+                // Process exited naturally — release master & writer FDs immediately, and NEVER
+                // emit a ghost update if the session was explicitly closed.
+                if closed_read.load(Ordering::Acquire) {
+                    return;
+                }
                 let updated = {
                     let mut rt = rt_clone.lock();
+                    if rt.closed.load(Ordering::Acquire) {
+                        return;
+                    }
                     let exit_code = rt
                         .child
-                        .wait()
-                        .ok()
+                        .as_mut()
+                        .and_then(|c| c.wait().ok())
                         .map(|s| s.exit_code() as i32);
+                    rt.child.take();
+                    rt.master.take();
+                    rt.writer.take();
                     rt.info.status = SessionStatus::Exited;
                     rt.info.exit_code = exit_code;
                     rt.info.attention_reason = None;
@@ -316,16 +414,21 @@ impl PtyManager {
                     };
                     rt.info.clone()
                 };
-                sink.emit_session_update(updated);
+                if !closed_read.load(Ordering::Acquire) {
+                    sink.emit_session_update(updated);
+                }
             })
             .context("Failed to spawn PTY reader thread")?;
 
         // Optional initial prompt delivered shortly after launch
         if let Some(prompt) = initial_prompt.filter(|p| !p.trim().is_empty()) {
             let writer_clone = writer.clone();
+            let closed_prompt = closed_flag.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(1600));
-                let _ = write_bracketed_paste(&writer_clone, &prompt);
+                if !closed_prompt.load(Ordering::Acquire) {
+                    let _ = write_bracketed_paste(&writer_clone, &prompt);
+                }
             });
         }
 
@@ -396,7 +499,10 @@ impl PtyManager {
                 .get(session_id)
                 .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
             let guard = rt.lock();
-            guard.writer.clone()
+            guard
+                .writer
+                .clone()
+                .ok_or_else(|| anyhow!("Session '{}' has already exited", guard.info.name))?
         };
         let mut w = writer.lock();
         w.write_all(data)?;
@@ -415,33 +521,44 @@ impl PtyManager {
             if guard.info.status == SessionStatus::Exited {
                 return Err(anyhow!("Session '{}' has already exited", guard.info.name));
             }
-            guard.writer.clone()
+            guard
+                .writer
+                .clone()
+                .ok_or_else(|| anyhow!("Session '{}' has already exited", guard.info.name))?
         };
         write_bracketed_paste(&writer, text)
     }
 
     pub fn resize_pty(&self, session_id: &str, cols: u16, rows: u16) -> Result<()> {
-        let map = self.sessions.read();
-        let rt = map
-            .get(session_id)
-            .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
+        let rt = {
+            let map = self.sessions.read();
+            map.get(session_id)
+                .cloned()
+                .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?
+        };
         let guard = rt.lock();
-        guard.master.resize(PtySize {
-            rows: rows.max(4),
-            cols: cols.max(10),
-            pixel_width: 0,
-            pixel_height: 0,
-        })?;
+        if let Some(master) = guard.master.as_ref() {
+            master.resize(PtySize {
+                rows: rows.max(4),
+                cols: cols.max(10),
+                pixel_width: 0,
+                pixel_height: 0,
+            })?;
+        }
         Ok(())
     }
 
     pub fn get_replay_b64(&self, session_id: &str) -> Result<String> {
-        let map = self.sessions.read();
-        let rt = map
-            .get(session_id)
-            .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
-        let guard = rt.lock();
-        let bytes: Vec<u8> = guard.replay_buf.iter().copied().collect();
+        let bytes: Vec<u8> = {
+            let rt = {
+                let map = self.sessions.read();
+                map.get(session_id)
+                    .cloned()
+                    .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?
+            };
+            let guard = rt.lock();
+            guard.replay_buf.iter().copied().collect()
+        };
         Ok(BASE64.encode(&bytes))
     }
 
@@ -573,7 +690,11 @@ impl PtyManager {
             }
             guard.info.proxy_enabled = enable;
             guard.orig_req.use_proxy = Some(enable);
-            (guard.writer.clone(), guard.info.clone())
+            let w = guard
+                .writer
+                .clone()
+                .ok_or_else(|| anyhow!("Session has exited"))?;
+            (w, guard.info.clone())
         };
 
         let np = crate::config::normalized_no_proxy(&proxy.no_proxy);
@@ -662,7 +783,11 @@ impl PtyManager {
                 fleet_bin.as_deref(),
             );
 
-            guard.temp_files.extend(temp_files);
+            for tf in temp_files {
+                if !guard.temp_files.contains(&tf) {
+                    guard.temp_files.push(tf);
+                }
+            }
             guard.info.kind = kind.clone();
             guard.info.command = display_cmd.clone();
             guard.info.args = args.clone();
@@ -678,7 +803,11 @@ impl PtyManager {
             guard.orig_req.args = args;
             guard.orig_req.inject_comms = inject_comms;
 
-            (guard.writer.clone(), cmd_line, guard.info.clone())
+            let w = guard
+                .writer
+                .clone()
+                .ok_or_else(|| anyhow!("Session '{}' has exited", guard.info.name))?;
+            (w, cmd_line, guard.info.clone())
         };
 
         {
@@ -746,9 +875,53 @@ impl PtyManager {
         let removed = self.sessions.write().remove(session_id);
         self.order.write().retain(|id| id != session_id);
         if let Some(rt) = removed {
-            let mut guard = rt.lock();
-            let _ = guard.child.kill();
-            for path in &guard.temp_files {
+            let (child_to_reap, pgid, child_pid, temp_files) = {
+                let mut guard = rt.lock();
+                guard.closed.store(true, Ordering::Release);
+                // Drop master + writer FDs immediately so the kernel delivers SIGHUP/EOF to the PTY
+                guard.master.take();
+                guard.writer.take();
+                let mut child = guard.child.take();
+                if let Some(c) = child.as_mut() {
+                    let _ = c.kill();
+                }
+                let tfs = std::mem::take(&mut guard.temp_files);
+                (child, guard.pgid, guard.child_pid, tfs)
+            };
+
+            // On Unix, terminate the entire process group so wrapped sub-agents (claude/codex/mcp)
+            // never survive as orphans holding the slave PTY open.
+            #[cfg(unix)]
+            {
+                let mut killed_pgids = Vec::new();
+                if let Some(pg) = pgid.filter(|&p| p > 1) {
+                    killed_pgids.push(pg);
+                }
+                if let Some(pid) = child_pid.filter(|&p| p > 1) {
+                    let ipid = pid as i32;
+                    if !killed_pgids.contains(&ipid) {
+                        killed_pgids.push(ipid);
+                    }
+                }
+                for pg in killed_pgids {
+                    unsafe {
+                        libc::kill(-pg, libc::SIGHUP);
+                        libc::kill(-pg, libc::SIGKILL);
+                    }
+                }
+            }
+
+            #[cfg(not(unix))]
+            let _ = (&pgid, &child_pid);
+
+            // Reap the child process asynchronously so zero <defunct> zombies ever remain
+            if let Some(mut child) = child_to_reap {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+
+            for path in &temp_files {
                 let _ = fs::remove_file(path);
             }
         }
@@ -784,13 +957,20 @@ impl PtyManager {
     }
 
     /// Periodic watchdog to transition Running -> Idle or NeedsAttention based on output silence
-    /// and tail prompt heuristics.
+    /// and tail prompt heuristics. Zero-allocation on already-settled idle sessions; `.git` checks
+    /// run completely outside locks.
     pub fn tick_status_watchdog(&self) {
-        let map = self.sessions.read();
-        let mut updates = Vec::new();
-        for rt in map.values() {
+        let runtimes: Vec<Arc<Mutex<SessionRuntime>>> = {
+            let map = self.sessions.read();
+            map.values().cloned().collect()
+        };
+
+        let mut updates: Vec<SessionInfo> = Vec::new();
+        let mut branch_checks: Vec<(Arc<Mutex<SessionRuntime>>, String)> = Vec::new();
+
+        for rt in runtimes {
             let mut guard = rt.lock();
-            if guard.info.status == SessionStatus::Exited {
+            if guard.closed.load(Ordering::Acquire) || guard.info.status == SessionStatus::Exited {
                 continue;
             }
             if guard
@@ -803,6 +983,17 @@ impl PtyManager {
 
             let elapsed = guard.last_output_at.elapsed();
             if elapsed >= Duration::from_millis(1800) {
+                // Skip redundant scanning if no new output arrived since last settled evaluation
+                if guard.output_seq == guard.watchdog_checked_seq
+                    && matches!(
+                        guard.info.status,
+                        SessionStatus::Idle | SessionStatus::NeedsAttention
+                    )
+                {
+                    continue;
+                }
+                guard.watchdog_checked_seq = guard.output_seq;
+
                 let reason = detect_attention_prompt(&guard.text_lines, &guard.partial_line);
                 let new_status = if reason.is_some() {
                     SessionStatus::NeedsAttention
@@ -812,13 +1003,27 @@ impl PtyManager {
                 if guard.info.status != new_status || guard.info.attention_reason != reason {
                     guard.info.status = new_status;
                     guard.info.attention_reason = reason;
-                    // Also refresh git branch lazily when session settles
-                    guard.info.git_branch = detect_git_branch(&guard.info.cwd);
+                    branch_checks.push((rt.clone(), guard.info.cwd.clone()));
                     updates.push(guard.info.clone());
                 }
             }
         }
-        drop(map);
+
+        // Refresh `.git/HEAD` completely outside all locks
+        for (rt, cwd) in branch_checks {
+            let branch = detect_git_branch(&cwd);
+            let mut guard = rt.lock();
+            if !guard.closed.load(Ordering::Acquire) && guard.info.git_branch != branch {
+                guard.info.git_branch = branch;
+                let updated_info = guard.info.clone();
+                if let Some(existing) = updates.iter_mut().find(|u| u.id == updated_info.id) {
+                    *existing = updated_info;
+                } else {
+                    updates.push(updated_info);
+                }
+            }
+        }
+
         for info in updates {
             self.sink.emit_session_update(info);
         }
@@ -910,13 +1115,14 @@ fn append_stripped_lines(
         match ch {
             '\n' => {
                 *pending_cr = false;
-                let finished = std::mem::take(partial);
-                let trimmed = finished.trim_end().to_string();
-                if !trimmed.is_empty() {
+                let mut finished = std::mem::take(partial);
+                let trimmed_len = finished.trim_end().len();
+                finished.truncate(trimmed_len);
+                if !finished.is_empty() {
                     if lines.len() >= MAX_TEXT_LINES {
                         lines.pop_front();
                     }
-                    lines.push_back(trimmed);
+                    lines.push_back(finished);
                 }
             }
             '\r' => {

@@ -91,6 +91,14 @@ export default function App() {
 
   const activeSessionIdRef = useRef<string | null>(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  const sessionsRef = useRef<SessionInfo[]>(sessions);
+  sessionsRef.current = sessions;
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const refocusActiveTerminal = useCallback(() => {
     requestAnimationFrame(() => {
@@ -163,13 +171,49 @@ export default function App() {
 
     let mounted = true;
     const unlisteners: Array<() => void> = [];
+    const pendingUpdates = new Map<string, SessionInfo>();
+    let flushTimer: number | null = null;
+
+    const flushPendingUpdates = () => {
+      if (flushTimer !== null) {
+        window.clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      if (pendingUpdates.size === 0) return;
+      const batch = new Map(pendingUpdates);
+      pendingUpdates.clear();
+      setSessions((prev) => {
+        let changed = false;
+        const next = prev.map((s) => {
+          const upd = batch.get(s.id);
+          if (!upd) return s;
+          batch.delete(s.id);
+          changed = true;
+          return upd;
+        });
+        for (const added of batch.values()) {
+          next.push(added);
+          changed = true;
+        }
+        return changed ? next : prev;
+      });
+    };
+
+    const register = (fn: () => void) => {
+      if (!mounted) {
+        fn();
+        return false;
+      }
+      unlisteners.push(fn);
+      return true;
+    };
 
     (async () => {
       try {
         const boot = await fleetApi.getBootstrapState();
         if (!mounted) return;
         setSessions(boot.sessions);
-        setMessages(boot.messages);
+        setMessages(boot.messages.slice(-500));
         setConfig(boot.config);
         setProxyHealth(boot.proxy_health);
         if (boot.proxy_egress) setProxyCheck(boot.proxy_egress);
@@ -188,48 +232,95 @@ export default function App() {
           setSlotIds(boot.sessions.slice(0, 4).map((s) => s.id));
         }
 
-        const u1 = await fleetApi.onPtyData((ev) => {
-          terminalRegistry.writeBase64(ev.session_id, ev.data_b64);
-        });
-        const u2 = await fleetApi.onSessionUpdate((updated) => {
-          setSessions((prev) => {
-            const idx = prev.findIndex((s) => s.id === updated.id);
-            if (idx === -1) return [...prev, updated];
-            const next = [...prev];
-            next[idx] = updated;
-            return next;
-          });
-        });
-        const u3 = await fleetApi.onSessionRemoved((sid) => {
-          terminalRegistry.dispose(sid);
-          setSessions((prev) => {
-            const idx = prev.findIndex((s) => s.id === sid);
-            const next = prev.filter((s) => s.id !== sid);
-            setActiveSessionId((curr) => {
-              if (curr !== sid) return curr;
-              if (next.length === 0) return null;
-              const neighborIdx = Math.min(Math.max(idx, 0), next.length - 1);
-              return next[neighborIdx].id;
-            });
-            return next;
-          });
-          setSlotIds((prev) => prev.filter((id) => id !== sid));
-          setSearchSessionId((prev) => (prev === sid ? null : prev));
-        });
-        const u4 = await fleetApi.onMessage((msg) => {
-          setMessages((prev) => [...prev.slice(-499), msg]);
-          // Auto-clear unread if message arrived for the currently focused active pane
-          if (msg.to_id === activeSessionIdRef.current) {
-            fleetApi.markSessionRead(msg.to_id).catch(() => {});
-          }
-        });
-        const u5 = await fleetApi.onProxyHealth((health) => {
-          setProxyHealth(health);
-        });
-        const u6 = await fleetApi.onProxyEgress((res) => {
-          setProxyCheck(res);
-        });
-        unlisteners.push(u1, u2, u3, u4, u5, u6);
+        if (
+          !register(
+            await fleetApi.onPtyData((ev) => {
+              terminalRegistry.writeBase64(ev.session_id, ev.data_b64);
+            })
+          )
+        )
+          return;
+
+        if (
+          !register(
+            await fleetApi.onSessionUpdate((updated) => {
+              pendingUpdates.set(updated.id, updated);
+              // Flush immediately on status/unread/attention/identity changes; batch preview ticks (200ms)
+              const prev = sessionsRef.current.find((s) => s.id === updated.id);
+              const urgent =
+                !prev ||
+                prev.status !== updated.status ||
+                prev.unread_count !== updated.unread_count ||
+                prev.attention_reason !== updated.attention_reason ||
+                prev.name !== updated.name ||
+                prev.workspace !== updated.workspace ||
+                prev.proxy_enabled !== updated.proxy_enabled ||
+                prev.kind !== updated.kind ||
+                prev.git_branch !== updated.git_branch;
+              if (urgent) {
+                flushPendingUpdates();
+              } else if (flushTimer === null) {
+                flushTimer = window.setTimeout(flushPendingUpdates, 200);
+              }
+            })
+          )
+        )
+          return;
+
+        if (
+          !register(
+            await fleetApi.onSessionRemoved((sid) => {
+              pendingUpdates.delete(sid);
+              terminalRegistry.dispose(sid);
+              const curList = sessionsRef.current;
+              const idx = curList.findIndex((s) => s.id === sid);
+              const remaining = curList.filter((s) => s.id !== sid);
+              setSessions(remaining);
+              if (activeSessionIdRef.current === sid) {
+                if (remaining.length === 0) {
+                  setActiveSessionId(null);
+                } else {
+                  const neighborIdx = Math.min(Math.max(idx, 0), remaining.length - 1);
+                  setActiveSessionId(remaining[neighborIdx].id);
+                }
+              }
+              setSlotIds((prev) => prev.filter((id) => id !== sid));
+              setSearchSessionId((prev) => (prev === sid ? null : prev));
+            })
+          )
+        )
+          return;
+
+        if (
+          !register(
+            await fleetApi.onMessage((msg) => {
+              setMessages((prev) => [...prev.slice(-499), msg]);
+              // Auto-clear unread if message arrived for the currently focused active pane
+              if (msg.to_id === activeSessionIdRef.current) {
+                fleetApi.markSessionRead(msg.to_id).catch(() => {});
+              }
+            })
+          )
+        )
+          return;
+
+        if (
+          !register(
+            await fleetApi.onProxyHealth((health) => {
+              setProxyHealth(health);
+            })
+          )
+        )
+          return;
+
+        if (
+          !register(
+            await fleetApi.onProxyEgress((res) => {
+              setProxyCheck(res);
+            })
+          )
+        )
+          return;
       } catch (err) {
         showToast(`初始化失败: ${String(err)}`);
       }
@@ -237,6 +328,8 @@ export default function App() {
 
     return () => {
       mounted = false;
+      if (flushTimer !== null) window.clearTimeout(flushTimer);
+      pendingUpdates.clear();
       for (const fn of unlisteners) fn();
     };
   }, [showToast, runProxyCheck]);

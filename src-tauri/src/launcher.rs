@@ -206,8 +206,8 @@ fn parse_git_head(head_path: &Path) -> Option<String> {
     let trimmed = content.trim();
     if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
         Some(branch.to_string())
-    } else if trimmed.len() >= 7 {
-        Some(trimmed[..7].to_string())
+    } else if trimmed.chars().count() >= 7 {
+        Some(trimmed.chars().take(7).collect())
     } else {
         None
     }

@@ -36,31 +36,44 @@ pub struct BootstrapState {
 }
 
 #[tauri::command]
-pub fn get_bootstrap_state(state: State<'_, AppState>) -> BootstrapState {
-    let fleet_bin = state.pty.fleet_bin_path();
-    BootstrapState {
-        sessions: state.pty.list_sessions(),
-        messages: state.broker.list_messages(),
-        config: state.config.read().clone(),
-        proxy_health: state.proxy_health.read().clone(),
-        proxy_egress: state.proxy_egress.read().clone(),
-        ipc_url: state.pty.ipc_url(),
-        fleet_cli_path: fleet_bin.as_deref().map(|p| p.to_string_lossy().to_string()),
-        available_clis: detect_available_clis(fleet_bin.as_deref()),
-        platform: std::env::consts::OS.to_string(),
-    }
+pub async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapState, String> {
+    let pty = state.pty.clone();
+    let broker = state.broker.clone();
+    let cfg = state.config.read().clone();
+    let proxy_health = state.proxy_health.read().clone();
+    let proxy_egress = state.proxy_egress.read().clone();
+    tokio::task::spawn_blocking(move || {
+        let fleet_bin = pty.fleet_bin_path();
+        BootstrapState {
+            sessions: pty.list_sessions(),
+            messages: broker.list_messages(),
+            config: cfg,
+            proxy_health,
+            proxy_egress,
+            ipc_url: pty.ipc_url(),
+            fleet_cli_path: fleet_bin.as_deref().map(|p| p.to_string_lossy().to_string()),
+            available_clis: detect_available_clis(fleet_bin.as_deref()),
+            platform: std::env::consts::OS.to_string(),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn spawn_session(
+pub async fn spawn_session(
     state: State<'_, AppState>,
     req: SpawnSessionRequest,
 ) -> Result<SessionInfo, String> {
-    state.pty.spawn_session(req).map_err(|e| format!("{:#}", e))
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || pty.spawn_session(req))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{:#}", e))
 }
 
 #[tauri::command]
-pub fn launch_fleet(
+pub async fn launch_fleet(
     state: State<'_, AppState>,
     fleet_id: String,
     cwd_override: Option<String>,
@@ -74,90 +87,112 @@ pub fn launch_fleet(
             .cloned()
             .ok_or_else(|| format!("Fleet template '{}' not found", fleet_id))?
     };
-
-    let mut launched = Vec::new();
-    for m in fleet.members {
-        let cwd = cwd_override
-            .clone()
-            .filter(|c| !c.trim().is_empty())
-            .unwrap_or(m.cwd);
-        let req = SpawnSessionRequest {
-            name: m.name,
-            workspace: fleet.workspace.clone(),
-            role: m.role,
-            kind: m.kind,
-            command: m.command,
-            args: m.args,
-            cwd,
-            env: m.env,
-            inject_comms: m.inject_comms,
-            initial_prompt: m.initial_prompt,
-            use_proxy: Some(use_proxy.unwrap_or(false)),
-            cols: None,
-            rows: None,
-        };
-        let info = state.pty.spawn_session(req).map_err(|e| format!("{:#}", e))?;
-        launched.push(info);
-    }
-
-    Ok(launched)
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut launched = Vec::new();
+        for m in fleet.members {
+            let cwd = cwd_override
+                .clone()
+                .filter(|c| !c.trim().is_empty())
+                .unwrap_or(m.cwd);
+            let req = SpawnSessionRequest {
+                name: m.name,
+                workspace: fleet.workspace.clone(),
+                role: m.role,
+                kind: m.kind,
+                command: m.command,
+                args: m.args,
+                cwd,
+                env: m.env,
+                inject_comms: m.inject_comms,
+                initial_prompt: m.initial_prompt,
+                use_proxy: Some(use_proxy.unwrap_or(false)),
+                cols: None,
+                rows: None,
+            };
+            let info = pty.spawn_session(req).map_err(|e| format!("{:#}", e))?;
+            launched.push(info);
+        }
+        Ok(launched)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn write_pty(
+pub async fn write_pty(
     state: State<'_, AppState>,
     session_id: String,
     data_b64: String,
 ) -> Result<(), String> {
-    let bytes = BASE64.decode(data_b64).map_err(|e| e.to_string())?;
-    state
-        .pty
-        .write_pty(&session_id, &bytes)
-        .map_err(|e| format!("{:#}", e))
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || {
+        let bytes = BASE64.decode(data_b64).map_err(|e| e.to_string())?;
+        pty.write_pty(&session_id, &bytes)
+            .map_err(|e| format!("{:#}", e))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn resize_pty(
+pub async fn resize_pty(
     state: State<'_, AppState>,
     session_id: String,
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
-    state
-        .pty
-        .resize_pty(&session_id, cols, rows)
-        .map_err(|e| format!("{:#}", e))
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || {
+        pty.resize_pty(&session_id, cols, rows)
+            .map_err(|e| format!("{:#}", e))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn get_session_replay(
+pub async fn get_session_replay(
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<String, String> {
-    state
-        .pty
-        .get_replay_b64(&session_id)
-        .map_err(|e| format!("{:#}", e))
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || {
+        pty.get_replay_b64(&session_id)
+            .map_err(|e| format!("{:#}", e))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn close_session(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
-    state
-        .pty
-        .close_session(&session_id)
-        .map_err(|e| format!("{:#}", e))
+pub async fn close_session(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    let pty = state.pty.clone();
+    let broker = state.broker.clone();
+    tokio::task::spawn_blocking(move || {
+        broker.remove_session(&session_id);
+        pty.close_session(&session_id)
+            .map_err(|e| format!("{:#}", e))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn relaunch_session(
+pub async fn relaunch_session(
     state: State<'_, AppState>,
     session_id: String,
     use_proxy: Option<bool>,
 ) -> Result<SessionInfo, String> {
-    state
-        .pty
-        .relaunch_session(&session_id, use_proxy)
-        .map_err(|e| format!("{:#}", e))
+    let pty = state.pty.clone();
+    let broker = state.broker.clone();
+    tokio::task::spawn_blocking(move || {
+        broker.remove_session(&session_id);
+        pty.relaunch_session(&session_id, use_proxy)
+            .map_err(|e| format!("{:#}", e))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -175,7 +210,7 @@ pub fn rename_session(
 }
 
 #[tauri::command]
-pub fn promote_session_to_agent(
+pub async fn promote_session_to_agent(
     state: State<'_, AppState>,
     session_id: String,
     kind: AgentKind,
@@ -184,10 +219,13 @@ pub fn promote_session_to_agent(
     role: Option<String>,
     inject_comms: bool,
 ) -> Result<SessionInfo, String> {
-    state
-        .pty
-        .promote_to_agent(&session_id, kind, command, args, role, inject_comms)
-        .map_err(|e| format!("{:#}", e))
+    let pty = state.pty.clone();
+    tokio::task::spawn_blocking(move || {
+        pty.promote_to_agent(&session_id, kind, command, args, role, inject_comms)
+            .map_err(|e| format!("{:#}", e))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -311,9 +349,16 @@ pub fn peek_session(
 }
 
 #[tauri::command]
-pub fn save_config(state: State<'_, AppState>, new_config: AppConfig) -> Result<AppConfig, String> {
-    config::save_config(&new_config).map_err(|e| format!("{:#}", e))?;
+pub async fn save_config(
+    state: State<'_, AppState>,
+    new_config: AppConfig,
+) -> Result<AppConfig, String> {
     *state.config.write() = new_config.clone();
+    let cfg_to_save = new_config.clone();
+    tokio::task::spawn_blocking(move || config::save_config(&cfg_to_save))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{:#}", e))?;
     Ok(new_config)
 }
 

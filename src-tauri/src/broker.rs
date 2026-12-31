@@ -10,7 +10,7 @@ use fleet_core::{
 };
 use parking_lot::RwLock;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,11 +18,12 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 const MAX_MESSAGE_HISTORY: usize = 500;
+const MAX_INBOX_PER_SESSION: usize = 200;
 
 pub struct MessageBroker {
     pty: Arc<PtyManager>,
     messages: Arc<RwLock<Vec<AgentMessage>>>,
-    inboxes: Arc<RwLock<HashMap<String, Vec<AgentMessage>>>>,
+    inboxes: Arc<RwLock<HashMap<String, VecDeque<AgentMessage>>>>,
 }
 
 impl MessageBroker {
@@ -34,18 +35,34 @@ impl MessageBroker {
         }
     }
 
+    pub fn remove_session(&self, session_id: &str) {
+        self.inboxes.write().remove(session_id);
+    }
+
     pub fn list_messages(&self) -> Vec<AgentMessage> {
         self.messages.read().clone()
     }
 
     pub fn read_inbox(&self, session_id: &str, mark_read: bool) -> Vec<AgentMessage> {
-        let mut inboxes = self.inboxes.write();
-        let entry = inboxes.entry(session_id.to_string()).or_default();
-        let result = entry.clone();
-        if mark_read {
-            for m in entry.iter_mut() {
-                m.read = true;
+        let result = if mark_read {
+            let mut inboxes = self.inboxes.write();
+            if let Some(entry) = inboxes.get_mut(session_id) {
+                let cloned: Vec<AgentMessage> = entry.iter().cloned().collect();
+                for m in entry.iter_mut() {
+                    m.read = true;
+                }
+                cloned
+            } else {
+                Vec::new()
             }
+        } else {
+            let inboxes = self.inboxes.read();
+            inboxes
+                .get(session_id)
+                .map(|entry| entry.iter().cloned().collect())
+                .unwrap_or_default()
+        };
+        if mark_read {
             self.pty.clear_unread(session_id);
         }
         result
@@ -119,7 +136,10 @@ impl MessageBroker {
                         let st = self.pty.get_session(&target.id).map(|s| s.status);
                         if matches!(
                             st,
-                            Some(SessionStatus::Idle) | Some(SessionStatus::NeedsAttention)
+                            None
+                                | Some(SessionStatus::Exited)
+                                | Some(SessionStatus::Idle)
+                                | Some(SessionStatus::NeedsAttention)
                         ) {
                             break;
                         }
@@ -172,7 +192,11 @@ impl MessageBroker {
             }
             {
                 let mut inboxes = self.inboxes.write();
-                inboxes.entry(target.id.clone()).or_default().push(msg.clone());
+                let q = inboxes.entry(target.id.clone()).or_default();
+                q.push_back(msg.clone());
+                while q.len() > MAX_INBOX_PER_SESSION {
+                    q.pop_front();
+                }
             }
 
             self.pty.increment_unread(&target.id);

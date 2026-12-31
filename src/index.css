@@ -211,10 +211,17 @@
 
 .hig-sheet {
   background: var(--hig-glass-strong);
-  backdrop-filter: blur(40px) saturate(190%);
-  -webkit-backdrop-filter: blur(40px) saturate(190%);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
   border: 1px solid var(--hig-glass-border);
   box-shadow: var(--hig-shadow-sheet);
+}
+
+/* Crisp elevated surface with ZERO backdrop-filter for overlays positioned above live WebGL terminals */
+.hig-overlay-surface {
+  background: var(--hig-surface-elevated);
+  border: 1px solid var(--hig-glass-border);
+  box-shadow: var(--hig-shadow-popover);
 }
 
 .hig-capsule {
@@ -332,20 +339,30 @@ select:focus-visible,
   box-shadow: 0 0 0 2.5px var(--hig-blue-soft), 0 0 0 1px var(--hig-blue);
 }
 
-/* Status Dot Soft Breathing Halos */
-@keyframes hig-halo-blue {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(10, 132, 255, 0.50); }
-  50% { box-shadow: 0 0 0 4.5px rgba(10, 132, 255, 0); }
+/* GPU-Composited Status Dot Pulses (opacity/transform only — zero main-thread box-shadow repaints) */
+@keyframes hig-pulse-soft {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.86); }
 }
-@keyframes hig-halo-orange {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 159, 10, 0.58); }
-  50% { box-shadow: 0 0 0 5px rgba(255, 159, 10, 0); }
+@keyframes hig-pulse-urgent {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.38; transform: scale(1.22); }
 }
 .hig-dot-running {
-  animation: hig-halo-blue 2.2s ease-in-out infinite;
+  animation: hig-pulse-soft 2.2s ease-in-out infinite;
 }
 .hig-dot-attention {
-  animation: hig-halo-orange 1.7s ease-in-out infinite;
+  animation: hig-pulse-urgent 1.5s ease-in-out infinite;
+}
+[data-state="closed"] .hig-dot-running,
+[data-state="closed"] .hig-dot-attention,
+.hig-disclosure[data-open="false"] .hig-dot-running,
+.hig-disclosure[data-open="false"] .hig-dot-attention {
+  animation: none !important;
+}
+[data-state="closed"] .hig-glass {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 /* ===== Presence-Driven Motion Choreography ===== */
@@ -411,7 +428,6 @@ select:focus-visible,
     margin var(--hig-dur-drawer) var(--hig-spring-smooth),
     padding var(--hig-dur-drawer) var(--hig-spring-smooth),
     opacity 200ms var(--hig-ease-out);
-  will-change: width, opacity;
 }
 .hig-sidebar-shell[data-state="open"] {
   width: 296px;
@@ -443,7 +459,6 @@ select:focus-visible,
     margin var(--hig-dur-drawer) var(--hig-spring-smooth),
     padding var(--hig-dur-drawer) var(--hig-spring-smooth),
     opacity 200ms var(--hig-ease-out);
-  will-change: width, opacity;
 }
 .hig-drawer-shell[data-state="open"] {
   width: 356px;
@@ -586,6 +601,7 @@ select:focus-visible,
 }
 .xterm-viewport {
   overflow-y: auto !important;
+  scrollbar-gutter: stable;
 }
 
 .kbd {
