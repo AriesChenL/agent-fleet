@@ -8,6 +8,7 @@ import { MessageDrawer } from './components/MessageDrawer';
 import { Sidebar } from './components/Sidebar';
 import { Stage } from './components/Stage';
 import { TopBar } from './components/TopBar';
+import { WindowResizeHandles } from './components/WindowResizeHandles';
 import { usePresence } from './hooks/usePresence';
 import { useShortcuts } from './hooks/useShortcuts';
 import { terminalRegistry } from './terminalRegistry';
@@ -1023,6 +1024,9 @@ export default function App() {
       className="hig-ambient-canvas h-screen w-screen flex flex-col overflow-hidden"
       style={{ color: 'var(--hig-label-primary)' }}
     >
+      {/* 8-Direction Window Perimeter Resize Handles (Native Cursors + OS Resize) */}
+      <WindowResizeHandles isMac={isMac} />
+
       {/* Unified macOS Liquid Glass Toolbar */}
       <TopBar
         sessions={sessions}

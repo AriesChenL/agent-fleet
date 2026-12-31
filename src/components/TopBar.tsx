@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   Bell,
   ChevronDown,
@@ -18,6 +19,7 @@ import {
   Sun,
   Terminal,
 } from 'lucide-react';
+import { isTauriRuntime } from '../api';
 import { usePresence } from '../hooks/usePresence';
 import type {
   LayoutMode,
@@ -109,15 +111,36 @@ export const TopBar: React.FC<TopBarProps> = ({
     };
   }, [shellMenuOpen]);
 
+  const handleHeaderMouseDown = (e: React.MouseEvent<HTMLElement>) => {
+    if (!isTauriRuntime() || e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'button, input, textarea, select, a, [role="button"], [role="menuitem"], [data-no-drag]'
+      )
+    ) {
+      return;
+    }
+    if (e.detail === 2) {
+      getCurrentWindow()
+        .toggleMaximize()
+        .catch(() => {});
+      return;
+    }
+    getCurrentWindow()
+      .startDragging()
+      .catch(() => {});
+  };
+
   return (
     <header
-      data-tauri-drag-region
-      className={`h-[52px] shrink-0 flex items-center justify-between gap-2.5 pr-3.5 select-none ${
+      onMouseDown={handleHeaderMouseDown}
+      className={`h-[52px] shrink-0 flex items-center justify-between gap-2.5 pr-3.5 select-none cursor-grab active:cursor-grabbing ${
         isMac ? 'pl-[84px]' : 'pl-3.5'
       }`}
     >
       {/* Leading: Sidebar Toggle + Brand + Telemetry + Attention Pill */}
-      <div data-tauri-drag-region className="flex items-center gap-2 min-w-0 shrink-0 overflow-hidden">
+      <div className="flex items-center gap-2 min-w-0 shrink-0 overflow-hidden">
         <button
           onClick={onToggleSidebar}
           title={`${sidebarOpen ? '收起' : '展开'}会话侧边栏 (${isMac ? '⌘B' : 'Sidebar'})`}
@@ -131,23 +154,20 @@ export const TopBar: React.FC<TopBarProps> = ({
           <PanelLeft className="w-3.5 h-3.5" />
         </button>
 
-        <div data-tauri-drag-region className="flex items-center gap-2 min-w-0 shrink-0">
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
           <img
             src="/app-icon.png"
             alt="Agent Fleet"
             draggable={false}
-            data-tauri-drag-region
             className="w-6 h-6 shrink-0 select-none"
           />
           <span
-            data-tauri-drag-region
             className="text-[13.5px] font-semibold tracking-[-0.015em] whitespace-nowrap shrink-0"
             style={{ color: 'var(--hig-label-primary)' }}
           >
             Agent Fleet
           </span>
           <span
-            data-tauri-drag-region
             className="text-[11.5px] tabular hidden xl:inline whitespace-nowrap shrink-0"
             style={{ color: 'var(--hig-label-secondary)' }}
           >

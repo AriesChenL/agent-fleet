@@ -168,11 +168,15 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     };
   }, []);
 
-  // Drag handle to resize browser drawer width smoothly
+  // Drag handle to resize browser drawer width smoothly (locks body cursor so it never flickers)
   const startResize = useCallback(
     (e: React.MouseEvent) => {
       e.preventDefault();
       setDraggingResize(true);
+      const prevCursor = document.body.style.cursor;
+      const prevUserSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
       const startX = e.clientX;
       const startW = panelWidth;
       const onMove = (ev: MouseEvent) => {
@@ -183,6 +187,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       };
       const onUp = () => {
         setDraggingResize(false);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevUserSelect;
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
       };
@@ -405,15 +411,25 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
   return (
     <aside
-      className="relative shrink-0 h-full ml-2.5 flex flex-col hig-panel rounded-2xl overflow-hidden"
+      className="relative shrink-0 h-full ml-2.5 flex flex-col hig-glass rounded-2xl overflow-hidden"
       style={{ width: `${panelWidth}px` }}
     >
       {/* Left Interactive Resize Handle */}
       <div
         onMouseDown={startResize}
-        title="拖拽调整浏览器宽度"
-        className="absolute left-0 top-0 bottom-0 w-1.5 z-20 cursor-col-resize hover:bg-[var(--hig-blue-soft)] transition-colors"
-      />
+        title="左右拖拽调整内置浏览器宽度"
+        className="group/resize absolute left-0 top-0 bottom-0 w-2.5 z-30 flex items-center justify-center cursor-col-resize"
+        style={{ cursor: 'col-resize' }}
+      >
+        <div
+          className={`w-[3px] h-10 rounded-full transition-all duration-150 ${
+            draggingResize
+              ? 'opacity-100 scale-y-125'
+              : 'opacity-0 group-hover/resize:opacity-100'
+          }`}
+          style={{ background: 'var(--hig-blue)' }}
+        />
+      </div>
 
       {/* Row 1: Header — Engine Switcher, Profile Pill, Import/Export, Inspector, Close */}
       <div
