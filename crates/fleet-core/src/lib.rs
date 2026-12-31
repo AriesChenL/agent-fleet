@@ -290,6 +290,10 @@ pub struct ProxyCheckResult {
     pub checked_at: i64,
 }
 
+fn default_line_height() -> f32 {
+    1.28
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub presets: Vec<AgentPreset>,
@@ -297,6 +301,8 @@ pub struct AppConfig {
     pub default_cwd: String,
     pub font_size: u16,
     pub font_family: String,
+    #[serde(default = "default_line_height")]
+    pub line_height: f32,
     #[serde(default)]
     pub proxy: ProxyConfig,
 }

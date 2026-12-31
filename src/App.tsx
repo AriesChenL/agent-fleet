@@ -32,6 +32,7 @@ const FALLBACK_CONFIG: AppConfig = {
   default_cwd: '~',
   font_size: 13,
   font_family: '"SF Mono", ui-monospace, Menlo, Consolas, monospace',
+  line_height: 1.28,
   proxy: {
     enabled: false,
     http_proxy: 'http://127.0.0.1:7001',
@@ -169,7 +170,11 @@ export default function App() {
         setConfig(boot.config);
         setAvailableClis(boot.available_clis);
         setPlatform(boot.platform);
-        terminalRegistry.setAppearance(boot.config.font_size, boot.config.font_family);
+        terminalRegistry.setAppearance(
+          boot.config.font_size,
+          boot.config.font_family,
+          boot.config.line_height ?? 1.28
+        );
         if (boot.config.proxy?.auto_check_on_startup) {
           void runProxyCheck({ ...boot.config.proxy, enabled: true });
         }
@@ -599,13 +604,33 @@ export default function App() {
       try {
         const saved = await fleetApi.saveConfig(next);
         setConfig(saved);
-        terminalRegistry.setAppearance(saved.font_size, saved.font_family);
+        terminalRegistry.setAppearance(
+          saved.font_size,
+          saved.font_family,
+          saved.line_height ?? 1.28
+        );
         showToast('偏好设置已保存');
       } catch (err) {
         showToast(`保存配置失败: ${String(err)}`);
       }
     },
     [showToast]
+  );
+
+  const adjustFontSize = useCallback(
+    (nextSize: number) => {
+      const clamped = Math.max(10, Math.min(24, nextSize));
+      const nextCfg: AppConfig = { ...config, font_size: clamped };
+      setConfig(nextCfg);
+      terminalRegistry.setAppearance(
+        clamped,
+        nextCfg.font_family,
+        nextCfg.line_height ?? 1.28
+      );
+      fleetApi.saveConfig(nextCfg).catch(() => {});
+      showToast(`终端字号 ${clamped}px`);
+    },
+    [config, showToast]
   );
 
   const jumpAttention = useCallback(() => {
@@ -648,6 +673,9 @@ export default function App() {
         },
         onToggleSplit: () =>
           setLayout((prev) => (prev === 'split2' ? 'focus' : 'split2')),
+        onZoomIn: () => adjustFontSize(config.font_size + 1),
+        onZoomOut: () => adjustFontSize(config.font_size - 1),
+        onZoomReset: () => adjustFontSize(13),
         onJumpIndex: (idx) => {
           if (sessions[idx]) selectSession(sessions[idx].id);
         },
@@ -661,6 +689,8 @@ export default function App() {
         closeSession,
         selectSession,
         showToast,
+        adjustFontSize,
+        config.font_size,
       ]
     )
   );

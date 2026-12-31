@@ -46,6 +46,37 @@ interface LaunchModalProps {
 
 const KINDS: AgentKind[] = ['claude', 'codex', 'agy', 'shell'];
 
+const FONT_PRESETS: Array<{ label: string; value: string }> = [
+  {
+    label: 'SF Mono',
+    value: '"SF Mono", ui-monospace, Menlo, Consolas, monospace',
+  },
+  {
+    label: 'JetBrains Mono',
+    value: '"JetBrains Mono", "SF Mono", Menlo, Consolas, monospace',
+  },
+  {
+    label: 'Maple Mono',
+    value: '"Maple Mono NF CN", "Maple Mono", "SF Mono", Menlo, monospace',
+  },
+  {
+    label: 'Fira Code',
+    value: '"Fira Code", "SF Mono", Menlo, Consolas, monospace',
+  },
+  {
+    label: 'MesloLGS NF',
+    value: '"MesloLGS NF", "MesloLGS Nerd Font", "SF Mono", Menlo, monospace',
+  },
+  {
+    label: 'Menlo',
+    value: 'Menlo, Monaco, Consolas, monospace',
+  },
+  {
+    label: 'Cascadia Code',
+    value: '"Cascadia Code", "Cascadia Mono", Consolas, monospace',
+  },
+];
+
 export const LaunchModal: React.FC<LaunchModalProps> = ({
   open,
   initialTab,
@@ -92,6 +123,8 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
   // Settings & Presets
   const [defaultCwd, setDefaultCwd] = useState(config.default_cwd);
   const [fontSize, setFontSize] = useState(config.font_size);
+  const [fontFamily, setFontFamily] = useState(config.font_family);
+  const [lineHeight, setLineHeight] = useState(config.line_height ?? 1.28);
   const [addingPreset, setAddingPreset] = useState(false);
   const [newPresetKind, setNewPresetKind] = useState<AgentKind>('claude');
   const [newPresetLabel, setNewPresetLabel] = useState('');
@@ -105,12 +138,22 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
       setCwd(config.default_cwd);
       setDefaultCwd(config.default_cwd);
       setFontSize(config.font_size);
+      setFontFamily(config.font_family);
+      setLineHeight(config.line_height ?? 1.28);
       setProxyDraft(config.proxy);
       setUseProxy(false);
       setFleetUseProxy(false);
       setConfirmDeleteFleetId(null);
     }
-  }, [open, initialTab, config.default_cwd, config.font_size, config.proxy]);
+  }, [
+    open,
+    initialTab,
+    config.default_cwd,
+    config.font_size,
+    config.font_family,
+    config.line_height,
+    config.proxy,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -285,7 +328,10 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
     await onSaveConfig({
       ...config,
       default_cwd: defaultCwd.trim() || config.default_cwd,
-      font_size: Math.max(10, Math.min(22, Number(fontSize) || 13)),
+      font_size: Math.max(10, Math.min(24, Number(fontSize) || 13)),
+      font_family:
+        fontFamily.trim() || '"SF Mono", ui-monospace, Menlo, Consolas, monospace',
+      line_height: Math.max(1.0, Math.min(1.8, Number(lineHeight) || 1.28)),
     });
     onClose();
   };
@@ -1313,7 +1359,135 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                   </div>
                 </div>
 
-                {/* General Terminal Preferences */}
+                {/* Terminal Font & Appearance Settings */}
+                <div
+                  className="p-4 rounded-2xl space-y-3.5"
+                  style={{
+                    background: 'var(--hig-row-hover)',
+                    border: '1px solid var(--hig-hairline)',
+                  }}
+                >
+                  <div className="flex items-center justify-between">
+                    <span
+                      className="text-[12px] font-semibold"
+                      style={{ color: 'var(--hig-label-primary)' }}
+                    >
+                      终端字体与排版（也可用 ⌘+ / ⌘- / ⌘0 随时缩放）
+                    </span>
+                  </div>
+
+                  {/* Quick Monospace Font Presets */}
+                  <div className="space-y-1.5">
+                    <label className="text-[11px]" style={{ color: 'var(--hig-label-secondary)' }}>
+                      常用等宽字体快捷选择
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {FONT_PRESETS.map((fp) => {
+                        const active = fontFamily.trim() === fp.value;
+                        return (
+                          <button
+                            key={fp.label}
+                            type="button"
+                            onClick={() => setFontFamily(fp.value)}
+                            className="h-7 px-2.5 rounded-full text-[11.5px] font-medium transition-all active:scale-[0.97] cursor-pointer"
+                            style={{
+                              fontFamily: fp.value,
+                              background: active ? 'var(--hig-blue-soft)' : 'var(--hig-glass-pill)',
+                              color: active ? 'var(--hig-blue)' : 'var(--hig-label-primary)',
+                              border: `1px solid ${
+                                active ? 'var(--hig-blue-border)' : 'var(--hig-hairline)'
+                              }`,
+                            }}
+                          >
+                            {fp.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Custom Font Family Input */}
+                  <div className="space-y-1">
+                    <label className="text-[11px]" style={{ color: 'var(--hig-label-secondary)' }}>
+                      自定义字体名称（Font Family，支持本机任意已安装字体）
+                    </label>
+                    <input
+                      value={fontFamily}
+                      onChange={(e) => setFontFamily(e.target.value)}
+                      placeholder='"SF Mono", "JetBrains Mono", Menlo, Consolas, monospace'
+                      className="hig-input w-full h-8 px-2.5 rounded-lg text-[12px] sf-mono"
+                    />
+                  </div>
+
+                  {/* Font Size & Line Height Sliders */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11.5px]">
+                        <span style={{ color: 'var(--hig-label-secondary)' }}>终端字号</span>
+                        <span
+                          className="sf-mono tabular font-medium"
+                          style={{ color: 'var(--hig-label-primary)' }}
+                        >
+                          {fontSize} px
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={10}
+                        max={24}
+                        step={1}
+                        value={fontSize}
+                        onChange={(e) => setFontSize(Number(e.target.value))}
+                        className="w-full accent-[var(--hig-blue)] cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11.5px]">
+                        <span style={{ color: 'var(--hig-label-secondary)' }}>行高 (Line Height)</span>
+                        <span
+                          className="sf-mono tabular font-medium"
+                          style={{ color: 'var(--hig-label-primary)' }}
+                        >
+                          {lineHeight.toFixed(2)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1.0}
+                        max={1.8}
+                        step={0.04}
+                        value={lineHeight}
+                        onChange={(e) => setLineHeight(Number(e.target.value))}
+                        className="w-full accent-[var(--hig-blue)] cursor-pointer"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Live Terminal Font Preview */}
+                  <div
+                    className="p-3 rounded-xl overflow-hidden"
+                    style={{
+                      background: 'var(--hig-terminal-bg)',
+                      border: '1px solid var(--hig-hairline)',
+                      fontFamily: fontFamily || 'monospace',
+                      fontSize: `${fontSize}px`,
+                      lineHeight,
+                      color: 'var(--hig-label-primary)',
+                    }}
+                  >
+                    <div>
+                      <span style={{ color: 'var(--hig-green)' }}>lynn@mac</span>{' '}
+                      <span style={{ color: 'var(--hig-blue)' }}>~/agent-fleet</span>{' '}
+                      <span>% fleet send review-codex "帮我审查鉴权改动"</span>
+                    </div>
+                    <div style={{ color: 'var(--hig-label-secondary)' }}>
+                      ✓ Delivered to @review-codex · 0123456789 != == =&gt; -&gt;
+                    </div>
+                  </div>
+                </div>
+
+                {/* General Directory Preferences */}
                 <div
                   className="p-4 rounded-2xl space-y-3"
                   style={{
@@ -1341,20 +1515,6 @@ export const LaunchModal: React.FC<LaunchModalProps> = ({
                         选择
                       </button>
                     </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[11.5px]" style={{ color: 'var(--hig-label-secondary)' }}>
-                      终端字号 (px)
-                    </label>
-                    <input
-                      type="number"
-                      min={10}
-                      max={22}
-                      value={fontSize}
-                      onChange={(e) => setFontSize(Number(e.target.value))}
-                      className="hig-input w-28 h-8 px-2.5 rounded-lg text-[12px] sf-mono"
-                    />
                   </div>
                 </div>
 

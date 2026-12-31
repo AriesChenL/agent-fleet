@@ -12,6 +12,9 @@ interface ShortcutHandlers {
   onNewShell: (useProxy: boolean) => void;
   onCloseActive: () => void;
   onToggleSplit: () => void;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onZoomReset: () => void;
   onJumpIndex: (index: number) => void;
 }
 
@@ -67,6 +70,15 @@ export function useShortcuts(handlers: ShortcutHandlers) {
       } else if (key === '\\') {
         e.preventDefault();
         handlers.onToggleSplit();
+      } else if (key === '=' || key === '+') {
+        e.preventDefault();
+        handlers.onZoomIn();
+      } else if (key === '-') {
+        e.preventDefault();
+        handlers.onZoomOut();
+      } else if (key === '0' && !e.shiftKey) {
+        e.preventDefault();
+        handlers.onZoomReset();
       } else if (!e.shiftKey && /^[1-9]$/.test(key)) {
         e.preventDefault();
         handlers.onJumpIndex(parseInt(key, 10) - 1);

@@ -155,6 +155,7 @@ pub fn default_config() -> AppConfig {
         default_cwd: default_home_dir(),
         font_size: 13,
         font_family: "\"SF Mono\", ui-monospace, Menlo, Consolas, monospace".into(),
+        line_height: 1.28,
         proxy: ProxyConfig::default(),
     }
 }

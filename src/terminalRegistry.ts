@@ -71,6 +71,7 @@ class TerminalRegistry {
   private map = new Map<string, TerminalEntry>();
   private fontSize = 13;
   private fontFamily = '"SF Mono", ui-monospace, Menlo, Consolas, monospace';
+  private lineHeight = 1.28;
   private themeMode: ThemeMode = 'dark';
 
   private currentTheme(): ITheme {
@@ -85,12 +86,14 @@ class TerminalRegistry {
     }
   }
 
-  setAppearance(fontSize: number, fontFamily: string) {
+  setAppearance(fontSize: number, fontFamily: string, lineHeight = 1.28) {
     this.fontSize = fontSize;
     this.fontFamily = fontFamily || '"SF Mono", ui-monospace, Menlo, Consolas, monospace';
+    this.lineHeight = Math.max(1.0, Math.min(1.8, lineHeight || 1.28));
     for (const entry of this.map.values()) {
       entry.term.options.fontSize = this.fontSize;
       entry.term.options.fontFamily = this.fontFamily;
+      entry.term.options.lineHeight = this.lineHeight;
       if (entry.opened) {
         this.fitAndSync(entry);
       }
@@ -110,7 +113,7 @@ class TerminalRegistry {
       cursorStyle: 'bar',
       fontSize: this.fontSize,
       fontFamily: this.fontFamily,
-      lineHeight: 1.28,
+      lineHeight: this.lineHeight,
       scrollback: 10000,
       smoothScrollDuration: 0,
       macOptionIsMeta: true,

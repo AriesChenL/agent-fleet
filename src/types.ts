@@ -151,6 +151,7 @@ export interface AppConfig {
   default_cwd: string;
   font_size: number;
   font_family: string;
+  line_height?: number;
   proxy: ProxyConfig;
 }
 
