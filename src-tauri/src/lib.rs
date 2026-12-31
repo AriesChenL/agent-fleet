@@ -1,4 +1,6 @@
 pub mod broker;
+pub mod browser_manager;
+pub mod cdp;
 pub mod commands;
 pub mod config;
 pub mod launcher;
@@ -6,6 +8,7 @@ pub mod metrics;
 pub mod pty_manager;
 
 use broker::{start_ipc_server, MessageBroker};
+use browser_manager::BrowserManager;
 use commands::AppState;
 use fleet_core::{
     AgentMessage, AppConfig, ProxyCheckResult, ProxyHealth, SessionInfo, WorkspaceSnapshot,
@@ -64,7 +67,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let handle = app.handle().clone();
-            let sink: Arc<dyn EventSink> = Arc::new(TauriEventSink { app: handle });
+            let sink: Arc<dyn EventSink> = Arc::new(TauriEventSink { app: handle.clone() });
             let token = Uuid::new_v4().to_string();
             let fleet_bin = launcher::resolve_fleet_cli_path();
 
@@ -80,6 +83,8 @@ pub fn run() {
             let proxy_egress = Arc::new(RwLock::new(None));
             let pty = Arc::new(PtyManager::new(token, fleet_bin, cfg.clone(), sink.clone()));
             let broker = Arc::new(MessageBroker::new(pty.clone()));
+            let browser = Arc::new(BrowserManager::new(cfg.clone()));
+            browser.set_app_handle(handle);
 
             // Restore previously saved workspace sessions, colored scrollback, layout, and recent messages
             let restored_snap = config::load_workspace_snapshot();
@@ -94,12 +99,13 @@ pub fn run() {
             // Start the local IPC HTTP broker on loopback
             let pty_ipc = pty.clone();
             let broker_ipc = broker.clone();
+            let browser_ipc = browser.clone();
             let cfg_ipc = cfg.clone();
             let ph_ipc = proxy_health.clone();
             let pe_ipc = proxy_egress.clone();
             tauri::async_runtime::block_on(async move {
                 if let Err(e) =
-                    start_ipc_server(pty_ipc, broker_ipc, cfg_ipc, ph_ipc, pe_ipc).await
+                    start_ipc_server(pty_ipc, broker_ipc, browser_ipc, cfg_ipc, ph_ipc, pe_ipc).await
                 {
                     eprintln!("[agent-fleet] failed to start IPC server: {e:#}");
                 }
@@ -219,6 +225,7 @@ pub fn run() {
             app.manage(AppState {
                 pty,
                 broker,
+                browser,
                 config: cfg,
                 proxy_health,
                 proxy_egress,
@@ -253,6 +260,27 @@ pub fn run() {
             commands::detect_local_proxy,
             commands::get_resource_metrics,
             commands::cleanup_storage,
+            commands::browser_get_state,
+            commands::browser_set_panel_open,
+            commands::browser_sync_bounds,
+            commands::browser_set_use_proxy,
+            commands::browser_switch_engine,
+            commands::browser_create_tab,
+            commands::browser_switch_tab,
+            commands::browser_close_tab,
+            commands::browser_navigate,
+            commands::browser_back,
+            commands::browser_forward,
+            commands::browser_reload,
+            commands::browser_snapshot,
+            commands::browser_console,
+            commands::browser_screenshot,
+            commands::browser_cdp_interact,
+            commands::browser_create_profile,
+            commands::browser_delete_profile,
+            commands::browser_select_profile,
+            commands::browser_import_state,
+            commands::browser_export_state,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Agent Fleet");
@@ -267,7 +295,7 @@ pub fn run() {
             event: WindowEvent::CloseRequested { api, .. },
             ..
         } => {
-            if let Some(win) = app_handle.get_webview_window(&label) {
+            if let Some(win) = app_handle.get_window(&label) {
                 api.prevent_close();
                 let _ = win.hide();
             }
@@ -278,7 +306,7 @@ pub fn run() {
             ..
         } => {
             if !has_visible_windows {
-                if let Some(win) = app_handle.get_webview_window("main") {
+                if let Some(win) = app_handle.get_window("main") {
                     let _ = win.show();
                     let _ = win.set_focus();
                 }
@@ -294,6 +322,7 @@ pub fn run() {
                     saved_at: chrono::Utc::now().timestamp_millis(),
                 };
                 let _ = config::save_workspace_snapshot(&snap);
+                state.browser.shutdown();
                 state.pty.shutdown_all();
             }
         }
@@ -415,7 +444,8 @@ mod tests {
         let pe = Arc::new(RwLock::new(None));
         let pty = Arc::new(PtyManager::new("test-token".into(), None, cfg.clone(), sink));
         let broker = Arc::new(MessageBroker::new(pty.clone()));
-        let addr = start_ipc_server(pty.clone(), broker.clone(), cfg, ph, pe)
+        let browser = Arc::new(BrowserManager::new(cfg.clone()));
+        let addr = start_ipc_server(pty.clone(), broker.clone(), browser, cfg, ph, pe)
             .await
             .expect("broker starts");
         assert_ne!(addr.port(), 0);
@@ -798,5 +828,67 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings
         assert!(!m.config_dir_path.is_empty());
         assert!(m.app_bundle_bytes > 0, "Expected binary/app size > 0");
         assert!(m.collected_at > 0);
+    }
+
+    #[test]
+    fn browser_cookie_and_storage_importers_parse_all_formats() {
+        // 1) Chrome Cookie-Editor JSON array
+        let cookie_editor = r#"[
+          {
+            "name": "session_id",
+            "value": "abc123",
+            "domain": ".github.com",
+            "path": "/",
+            "expirationDate": 1999999999,
+            "httpOnly": true,
+            "secure": true,
+            "sameSite": "lax"
+          }
+        ]"#;
+        let parsed1 = browser_manager::parse_storage_state_json(cookie_editor)
+            .expect("cookie-editor JSON should parse");
+        assert_eq!(parsed1.cookies.len(), 1);
+        assert_eq!(parsed1.cookies[0].name, "session_id");
+        assert!(parsed1.cookies[0].http_only);
+        assert!(parsed1.cookies[0].secure);
+        assert_eq!(parsed1.cookies[0].domain, ".github.com");
+
+        // 2) Playwright storageState JSON
+        let playwright = r#"{
+          "cookies": [{"name": "tok", "value": "xyz", "domain": "app.example.com", "path": "/", "httpOnly": false, "secure": true}],
+          "origins": [{"origin": "https://app.example.com", "localStorage": [{"name": "theme", "value": "dark"}]}]
+        }"#;
+        let parsed2 = browser_manager::parse_storage_state_json(playwright)
+            .expect("playwright state.json should parse");
+        assert_eq!(parsed2.cookies.len(), 1);
+        assert_eq!(parsed2.origins.len(), 1);
+        assert_eq!(parsed2.origins[0].local_storage[0].name, "theme");
+
+        // 3) Netscape cookies.txt
+        let netscape = "# Netscape HTTP Cookie File\n#HttpOnly_.example.org\tTRUE\t/\tTRUE\t1999999999\tauth\tsecret99\n";
+        let parsed3 = browser_manager::parse_storage_state_json(netscape)
+            .expect("netscape cookies.txt should parse");
+        assert_eq!(parsed3.cookies.len(), 1);
+        assert!(parsed3.cookies[0].http_only);
+        assert_eq!(parsed3.cookies[0].name, "auth");
+        assert_eq!(parsed3.cookies[0].value, "secret99");
+
+        // 4) Deterministic profile UUID + URL normalization
+        assert_eq!(
+            browser_manager::deterministic_profile_uuid("work"),
+            browser_manager::deterministic_profile_uuid("work")
+        );
+        assert_ne!(
+            browser_manager::deterministic_profile_uuid("work"),
+            browser_manager::deterministic_profile_uuid("default")
+        );
+        assert_eq!(
+            browser_manager::normalize_url("localhost:3000"),
+            "http://localhost:3000"
+        );
+        assert_eq!(
+            browser_manager::normalize_url("github.com"),
+            "https://github.com"
+        );
     }
 }

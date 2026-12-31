@@ -3,6 +3,7 @@ import {
   Bell,
   ChevronDown,
   Columns2,
+  Compass,
   Globe,
   Grid2x2,
   LayoutGrid,
@@ -35,6 +36,8 @@ interface TopBarProps {
   unreadMessages: number;
   layout: LayoutMode;
   sidebarOpen: boolean;
+  browserOpen: boolean;
+  browserTabCount: number;
   commsOpen: boolean;
   theme: ThemeMode;
   proxy: ProxyConfig;
@@ -48,6 +51,7 @@ interface TopBarProps {
   onOpenLauncher: (tab: 'single' | 'fleet' | 'proxy' | 'presets') => void;
   onQuickNewShell: (useProxy: boolean) => void;
   onToggleSidebar: () => void;
+  onToggleBrowser: () => void;
   onToggleComms: () => void;
   onToggleTheme: () => void;
   onSelectSession: (id: string) => void;
@@ -60,6 +64,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   unreadMessages,
   layout,
   sidebarOpen,
+  browserOpen,
+  browserTabCount,
   commsOpen,
   theme,
   proxy,
@@ -73,6 +79,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenLauncher,
   onQuickNewShell,
   onToggleSidebar,
+  onToggleBrowser,
   onToggleComms,
   onToggleTheme,
   onSelectSession,
@@ -399,6 +406,32 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <Plus className="w-3.5 h-3.5" />
           <span className="hidden md:inline">新建</span>
+        </button>
+
+        {/* Embedded Browser Toggle */}
+        <button
+          onClick={onToggleBrowser}
+          title={`内置浏览器 (${mod}⇧B)`}
+          className="h-8 px-2.5 rounded-full text-[12px] inline-flex items-center gap-1.5 transition-all active:scale-[0.97] cursor-pointer tabular"
+          style={{
+            background: browserOpen ? 'var(--hig-blue-soft)' : 'var(--hig-glass-pill)',
+            border: `1px solid ${browserOpen ? 'var(--hig-blue-border)' : 'var(--hig-hairline)'}`,
+            color: browserOpen ? 'var(--hig-blue)' : 'var(--hig-label-secondary)',
+          }}
+        >
+          <Compass className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline font-medium">浏览器</span>
+          {browserTabCount > 0 && (
+            <span
+              className="px-1.5 rounded-full text-[10px] font-semibold"
+              style={{
+                background: browserOpen ? 'var(--hig-blue)' : 'var(--hig-surface-elevated)',
+                color: browserOpen ? '#fff' : 'var(--hig-label-secondary)',
+              }}
+            >
+              {browserTabCount}
+            </span>
+          )}
         </button>
 
         {/* Comms Inspector Toggle */}

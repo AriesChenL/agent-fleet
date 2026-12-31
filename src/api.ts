@@ -6,6 +6,16 @@ import type {
   AgentMessage,
   AppConfig,
   BootstrapState,
+  BrowserActionResult,
+  BrowserConsoleEntry,
+  BrowserEngine,
+  BrowserImportResult,
+  BrowserProfile,
+  BrowserRect,
+  BrowserSnapshotResult,
+  BrowserStateSummary,
+  BrowserStorageState,
+  BrowserTab,
   DetectedProxy,
   PeekResponse,
   ProxyCheckResult,
@@ -193,4 +203,133 @@ export const fleetApi = {
 
   onFocusSession: (cb: (sessionId: string) => void): Promise<UnlistenFn> =>
     listen<string>('fleet://focus-session', (e) => cb(e.payload)),
+
+  // --- Embedded Hybrid Browser API ---
+  browserGetState: (): Promise<BrowserStateSummary> => invoke('browser_get_state'),
+
+  browserSetPanelOpen: (open: boolean): Promise<BrowserStateSummary> =>
+    invoke('browser_set_panel_open', { open }),
+
+  browserSyncBounds: (rect: BrowserRect, visible: boolean): Promise<void> =>
+    invoke('browser_sync_bounds', { rect, visible }),
+
+  browserSetUseProxy: (useProxy: boolean): Promise<BrowserStateSummary> =>
+    invoke('browser_set_use_proxy', { useProxy }),
+
+  browserSwitchEngine: (
+    engine: BrowserEngine,
+    attachPort?: number | null
+  ): Promise<BrowserStateSummary> =>
+    invoke('browser_switch_engine', { engine, attachPort: attachPort ?? null }),
+
+  browserCreateTab: (
+    url: string,
+    engine?: BrowserEngine | null,
+    profileId?: string | null,
+    focus = true
+  ): Promise<BrowserTab> =>
+    invoke('browser_create_tab', {
+      url,
+      engine: engine ?? null,
+      profileId: profileId ?? null,
+      focus,
+    }),
+
+  browserSwitchTab: (tabId: string): Promise<BrowserTab> =>
+    invoke('browser_switch_tab', { tabId }),
+
+  browserCloseTab: (tabId: string): Promise<BrowserStateSummary> =>
+    invoke('browser_close_tab', { tabId }),
+
+  browserNavigate: (url: string, tabId?: string | null): Promise<BrowserTab> =>
+    invoke('browser_navigate', { tabId: tabId ?? null, url }),
+
+  browserBack: (tabId?: string | null): Promise<BrowserActionResult> =>
+    invoke('browser_back', { tabId: tabId ?? null }),
+
+  browserForward: (tabId?: string | null): Promise<BrowserActionResult> =>
+    invoke('browser_forward', { tabId: tabId ?? null }),
+
+  browserReload: (tabId?: string | null): Promise<BrowserActionResult> =>
+    invoke('browser_reload', { tabId: tabId ?? null }),
+
+  browserSnapshot: (
+    tabId?: string | null,
+    interactive = true,
+    selector?: string | null
+  ): Promise<BrowserSnapshotResult> =>
+    invoke('browser_snapshot', {
+      tabId: tabId ?? null,
+      interactive,
+      selector: selector ?? null,
+    }),
+
+  browserConsole: (
+    tabId?: string | null,
+    limit = 50
+  ): Promise<BrowserConsoleEntry[]> =>
+    invoke('browser_console', { tabId: tabId ?? null, limit }),
+
+  browserScreenshot: (
+    tabId?: string | null,
+    format: 'png' | 'jpeg' = 'jpeg',
+    quality = 75
+  ): Promise<{
+    ok: boolean;
+    tab_id: string;
+    engine: string;
+    format: string;
+    url: string;
+    title: string;
+    image_b64: string;
+  }> =>
+    invoke('browser_screenshot', { tabId: tabId ?? null, format, quality }),
+
+  browserCdpInteract: (payload: {
+    tabId?: string | null;
+    kind: 'click' | 'wheel' | 'text' | 'key';
+    x: number;
+    y: number;
+    deltaY?: number;
+    text?: string;
+    key?: string;
+  }): Promise<void> =>
+    invoke('browser_cdp_interact', {
+      tabId: payload.tabId ?? null,
+      kind: payload.kind,
+      x: payload.x,
+      y: payload.y,
+      deltaY: payload.deltaY ?? null,
+      text: payload.text ?? null,
+      key: payload.key ?? null,
+    }),
+
+  browserCreateProfile: (
+    name: string,
+    importedFrom?: string | null
+  ): Promise<BrowserProfile> =>
+    invoke('browser_create_profile', { name, importedFrom: importedFrom ?? null }),
+
+  browserDeleteProfile: (profileId: string): Promise<BrowserProfile[]> =>
+    invoke('browser_delete_profile', { profileId }),
+
+  browserSelectProfile: (profileId: string): Promise<BrowserStateSummary> =>
+    invoke('browser_select_profile', { profileId }),
+
+  browserImportState: (
+    rawInput: string,
+    profileId?: string | null,
+    sourceLabel?: string | null
+  ): Promise<BrowserImportResult> =>
+    invoke('browser_import_state', {
+      profileId: profileId ?? null,
+      rawInput,
+      sourceLabel: sourceLabel ?? null,
+    }),
+
+  browserExportState: (tabId?: string | null): Promise<BrowserStorageState> =>
+    invoke('browser_export_state', { tabId: tabId ?? null }),
+
+  onBrowserState: (cb: (state: BrowserStateSummary) => void): Promise<UnlistenFn> =>
+    listen<BrowserStateSummary>('fleet://browser-state', (e) => cb(e.payload)),
 };

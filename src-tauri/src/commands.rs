@@ -1,4 +1,5 @@
 use crate::broker::MessageBroker;
+use crate::browser_manager::BrowserManager;
 use crate::config;
 use crate::launcher::detect_available_clis;
 use crate::metrics;
@@ -6,7 +7,9 @@ use crate::pty_manager::PtyManager;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use fleet_core::{
-    AgentKind, AgentMessage, AppConfig, DetectedProxy, PeekResponse, ProxyCheckResult, ProxyConfig,
+    AgentKind, AgentMessage, AppConfig, BrowserActionResult, BrowserConsoleEntry, BrowserEngine,
+    BrowserImportResult, BrowserProfile, BrowserRect, BrowserSnapshotResult, BrowserStateSummary,
+    BrowserStorageState, BrowserTab, DetectedProxy, PeekResponse, ProxyCheckResult, ProxyConfig,
     ProxyHealth, ResourceMetrics, SavedUiLayout, SendMessageRequest, SendMessageResponse,
     SessionInfo, SpawnSessionRequest, StorageCleanupResult,
 };
@@ -19,6 +22,7 @@ use tauri::State;
 pub struct AppState {
     pub pty: Arc<PtyManager>,
     pub broker: Arc<MessageBroker>,
+    pub browser: Arc<BrowserManager>,
     pub config: Arc<RwLock<AppConfig>>,
     pub proxy_health: Arc<RwLock<ProxyHealth>>,
     pub proxy_egress: Arc<RwLock<Option<ProxyCheckResult>>>,
@@ -441,4 +445,262 @@ pub async fn cleanup_storage(state: State<'_, AppState>) -> Result<StorageCleanu
     tokio::task::spawn_blocking(move || metrics::cleanup_stale_temp_files(&pty))
         .await
         .map_err(|e| format!("Failed to cleanup storage: {}", e))
+}
+
+// ---------------------------------------------------------------------------
+// Embedded Hybrid Browser Commands (Native WebView + Chrome CDP)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn browser_get_state(state: State<'_, AppState>) -> BrowserStateSummary {
+    state.browser.get_state()
+}
+
+#[tauri::command]
+pub fn browser_set_panel_open(state: State<'_, AppState>, open: bool) -> BrowserStateSummary {
+    state.browser.set_panel_open(open);
+    state.browser.get_state()
+}
+
+#[tauri::command]
+pub fn browser_sync_bounds(state: State<'_, AppState>, rect: BrowserRect, visible: bool) {
+    state.browser.sync_bounds(rect, visible);
+}
+
+#[tauri::command]
+pub fn browser_set_use_proxy(state: State<'_, AppState>, use_proxy: bool) -> BrowserStateSummary {
+    state.browser.set_use_proxy(use_proxy);
+    state.browser.get_state()
+}
+
+#[tauri::command]
+pub async fn browser_switch_engine(
+    state: State<'_, AppState>,
+    engine: BrowserEngine,
+    attach_port: Option<u16>,
+) -> Result<BrowserStateSummary, String> {
+    state
+        .browser
+        .switch_engine(engine, attach_port)
+        .await
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub async fn browser_create_tab(
+    state: State<'_, AppState>,
+    url: String,
+    engine: Option<BrowserEngine>,
+    profile_id: Option<String>,
+    focus: Option<bool>,
+) -> Result<BrowserTab, String> {
+    state
+        .browser
+        .create_tab(&url, engine, profile_id, focus.unwrap_or(true))
+        .await
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub async fn browser_switch_tab(
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<BrowserTab, String> {
+    state
+        .browser
+        .switch_tab(&tab_id)
+        .await
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub async fn browser_close_tab(
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<BrowserStateSummary, String> {
+    state
+        .browser
+        .close_tab(&tab_id)
+        .await
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub async fn browser_navigate(
+    state: State<'_, AppState>,
+    tab_id: Option<String>,
+    url: String,
+) -> Result<BrowserTab, String> {
+    state
+        .browser
+        .navigate(tab_id.as_deref(), &url)
+        .await
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub async fn browser_back(
+    state: State<'_, AppState>,
+    tab_id: Option<String>,
+) -> Result<BrowserActionResult, String> {
+    state
+        .browser
+        .go_back(tab_id.as_deref())
+        .await
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub async fn browser_forward(
+    state: State<'_, AppState>,
+    tab_id: Option<String>,
+) -> Result<BrowserActionResult, String> {
+    state
+        .browser
+        .go_forward(tab_id.as_deref())
+        .await
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub async fn browser_reload(
+    state: State<'_, AppState>,
+    tab_id: Option<String>,
+) -> Result<BrowserActionResult, String> {
+    state
+        .browser
+        .reload(tab_id.as_deref())
+        .await
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub async fn browser_snapshot(
+    state: State<'_, AppState>,
+    tab_id: Option<String>,
+    interactive: Option<bool>,
+    selector: Option<String>,
+) -> Result<BrowserSnapshotResult, String> {
+    state
+        .browser
+        .snapshot(
+            tab_id.as_deref(),
+            interactive.unwrap_or(true),
+            selector.as_deref(),
+        )
+        .await
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub async fn browser_console(
+    state: State<'_, AppState>,
+    tab_id: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<BrowserConsoleEntry>, String> {
+    state
+        .browser
+        .get_console(tab_id.as_deref(), limit)
+        .await
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub async fn browser_screenshot(
+    state: State<'_, AppState>,
+    tab_id: Option<String>,
+    format: Option<String>,
+    quality: Option<u8>,
+) -> Result<serde_json::Value, String> {
+    state
+        .browser
+        .capture_screenshot(tab_id.as_deref(), format.as_deref(), quality)
+        .await
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub async fn browser_cdp_interact(
+    state: State<'_, AppState>,
+    tab_id: Option<String>,
+    kind: String,
+    x: f64,
+    y: f64,
+    delta_y: Option<f64>,
+    text: Option<String>,
+    key: Option<String>,
+) -> Result<(), String> {
+    state
+        .browser
+        .cdp_interact(
+            tab_id.as_deref(),
+            &kind,
+            x,
+            y,
+            delta_y,
+            text.as_deref(),
+            key.as_deref(),
+        )
+        .await
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub fn browser_create_profile(
+    state: State<'_, AppState>,
+    name: String,
+    imported_from: Option<String>,
+) -> Result<BrowserProfile, String> {
+    state
+        .browser
+        .create_profile(&name, imported_from)
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub fn browser_delete_profile(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<Vec<BrowserProfile>, String> {
+    state
+        .browser
+        .delete_profile(&profile_id)
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub fn browser_select_profile(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<BrowserStateSummary, String> {
+    state
+        .browser
+        .select_profile(&profile_id)
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub async fn browser_import_state(
+    state: State<'_, AppState>,
+    profile_id: Option<String>,
+    raw_input: String,
+    source_label: Option<String>,
+) -> Result<BrowserImportResult, String> {
+    state
+        .browser
+        .import_storage_state(profile_id.as_deref(), &raw_input, source_label)
+        .await
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub async fn browser_export_state(
+    state: State<'_, AppState>,
+    tab_id: Option<String>,
+) -> Result<BrowserStorageState, String> {
+    state
+        .browser
+        .export_storage_state(tab_id.as_deref())
+        .await
+        .map_err(|e| format!("{:#}", e))
 }

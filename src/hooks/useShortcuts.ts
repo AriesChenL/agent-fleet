@@ -6,6 +6,7 @@ interface ShortcutHandlers {
   onJumpAttention: () => void;
   onToggleOverview: () => void;
   onToggleComms: () => void;
+  onToggleBrowser: () => void;
   onToggleSidebar: () => void;
   onToggleSearch: () => void;
   onNewSession: () => void;
@@ -48,6 +49,9 @@ export function useShortcuts(handlers: ShortcutHandlers) {
       } else if (key === 'm' && e.shiftKey) {
         e.preventDefault();
         h.onToggleComms();
+      } else if (key === 'b' && e.shiftKey) {
+        e.preventDefault();
+        h.onToggleBrowser();
       } else if (key === 'b' && !e.shiftKey) {
         if (!h.isMac) return;
         e.preventDefault();

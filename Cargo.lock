@@ -1053,6 +1053,7 @@ name = "fleet-core"
 version = "0.2.4"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, X } from 'lucide-react';
 import { fleetApi, isTauriRuntime } from './api';
+import { BrowserPanel } from './components/BrowserPanel';
 import { CommandPalette } from './components/CommandPalette';
 import { LaunchModal } from './components/LaunchModal';
 import { MessageDrawer } from './components/MessageDrawer';
@@ -15,6 +16,7 @@ import type {
   AgentMessage,
   AgentPreset,
   AppConfig,
+  BrowserStateSummary,
   DeliveryMode,
   FleetTemplate,
   LayoutMode,
@@ -46,6 +48,19 @@ const FALLBACK_CONFIG: AppConfig = {
   },
 };
 
+const FALLBACK_BROWSER_STATE: BrowserStateSummary = {
+  open: false,
+  engine: 'native',
+  active_tab_id: null,
+  active_profile_id: 'default',
+  tabs: [],
+  profiles: [],
+  cdp_connected: false,
+  cdp_port: null,
+  cdp_browser_name: null,
+  use_proxy: false,
+};
+
 export default function App() {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [messages, setMessages] = useState<AgentMessage[]>([]);
@@ -64,6 +79,7 @@ export default function App() {
   const [searchSessionId, setSearchSessionId] = useState<string | null>(null);
   const [slotIds, setSlotIds] = useState<string[]>([]);
   const [commsOpen, setCommsOpen] = useState(false);
+  const [browserState, setBrowserState] = useState<BrowserStateSummary>(FALLBACK_BROWSER_STATE);
   const [commsTarget, setCommsTarget] = useState<{ name: string; seq: number }>({
     name: '*',
     seq: 0,
@@ -219,6 +235,12 @@ export default function App() {
         if (boot.proxy_egress) setProxyCheck(boot.proxy_egress);
         setAvailableClis(boot.available_clis);
         setPlatform(boot.platform);
+        fleetApi
+          .browserGetState()
+          .then((bs) => {
+            if (mounted) setBrowserState(bs);
+          })
+          .catch(() => {});
         terminalRegistry.setAppearance(
           boot.config.font_size,
           boot.config.font_family,
@@ -257,6 +279,15 @@ export default function App() {
           !register(
             await fleetApi.onPtyData((ev) => {
               terminalRegistry.writeBase64(ev.session_id, ev.data_b64);
+            })
+          )
+        )
+          return;
+
+        if (
+          !register(
+            await fleetApi.onBrowserState((nextBrowser) => {
+              setBrowserState(nextBrowser);
             })
           )
         )
@@ -924,6 +955,12 @@ export default function App() {
         onToggleOverview: () =>
           setLayout((prev) => (prev === 'overview' ? 'focus' : 'overview')),
         onToggleComms: () => setCommsOpen((v) => !v),
+        onToggleBrowser: () => {
+          const nextOpen = !browserState.open;
+          if (nextOpen && window.innerWidth < 1480) setCommsOpen(false);
+          setBrowserState((prev) => ({ ...prev, open: nextOpen }));
+          fleetApi.browserSetPanelOpen(nextOpen).then(setBrowserState).catch(() => {});
+        },
         onToggleSidebar: () => setSidebarOpen((v) => !v),
         onToggleSearch: () => {
           if (!activeSessionId) return;
@@ -961,6 +998,7 @@ export default function App() {
         showToast,
         adjustFontSize,
         config.font_size,
+        browserState.open,
       ]
     )
   );
@@ -979,6 +1017,8 @@ export default function App() {
         unreadMessages={unreadMessages}
         layout={layout}
         sidebarOpen={sidebarOpen}
+        browserOpen={browserState.open}
+        browserTabCount={browserState.tabs.length}
         commsOpen={commsOpen}
         theme={theme}
         proxy={config.proxy}
@@ -992,6 +1032,12 @@ export default function App() {
         onOpenLauncher={(tab) => setLauncherState({ open: true, tab })}
         onQuickNewShell={(useProxy) => void quickNewShell(useProxy)}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToggleBrowser={() => {
+          const nextOpen = !browserState.open;
+          if (nextOpen && window.innerWidth < 1480) setCommsOpen(false);
+          setBrowserState((prev) => ({ ...prev, open: nextOpen }));
+          fleetApi.browserSetPanelOpen(nextOpen).then(setBrowserState).catch(() => {});
+        }}
         onToggleComms={() => setCommsOpen((v) => !v)}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onSelectSession={selectSession}
@@ -1076,6 +1122,20 @@ export default function App() {
             setLayout('focus');
             fleetApi.markSessionRead(id).catch(() => {});
             requestAnimationFrame(() => terminalRegistry.focus(id));
+          }}
+          onNotify={showToast}
+        />
+
+        <BrowserPanel
+          open={browserState.open}
+          state={browserState}
+          overlayOccluded={paletteOpen || launcherState.open || Boolean(peekData)}
+          proxy={config.proxy}
+          onStateChange={setBrowserState}
+          onClose={() => {
+            setBrowserState((prev) => ({ ...prev, open: false }));
+            fleetApi.browserSetPanelOpen(false).then(setBrowserState).catch(() => {});
+            refocusActiveTerminal();
           }}
           onNotify={showToast}
         />

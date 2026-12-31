@@ -227,6 +227,106 @@ export interface StorageCleanupResult {
   freed_bytes: number;
 }
 
+// ---------------------------------------------------------------------------
+// Embedded Hybrid Browser Types (Native WebView + Chrome CDP)
+// ---------------------------------------------------------------------------
+
+export type BrowserEngine = 'native' | 'cdp';
+
+export interface BrowserProfile {
+  id: string;
+  name: string;
+  data_dir: string;
+  imported_from?: string | null;
+  created_at: number;
+}
+
+export interface BrowserTab {
+  id: string;
+  title: string;
+  url: string;
+  engine: BrowserEngine;
+  profile_id: string;
+  loading: boolean;
+  can_go_back: boolean;
+  can_go_forward: boolean;
+  cdp_target_id?: string | null;
+  created_at: number;
+}
+
+export interface BrowserCookie {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  expires?: number | null;
+  http_only: boolean;
+  secure: boolean;
+  same_site?: string | null;
+  url?: string | null;
+}
+
+export interface BrowserStorageState {
+  cookies: BrowserCookie[];
+  origins: Array<{
+    origin: string;
+    local_storage: Array<{ name: string; value: string }>;
+  }>;
+}
+
+export interface BrowserConsoleEntry {
+  level: string;
+  text: string;
+  timestamp: number;
+}
+
+export interface BrowserSnapshotResult {
+  tab_id: string;
+  engine: BrowserEngine;
+  url: string;
+  title: string;
+  snapshot: string;
+  element_count: number;
+  auth_notice?: string | null;
+}
+
+export interface BrowserActionResult {
+  ok: boolean;
+  tab_id: string;
+  url: string;
+  title: string;
+  data: unknown;
+  error?: string | null;
+}
+
+export interface BrowserImportResult {
+  ok: boolean;
+  profile_id: string;
+  cookies_imported: number;
+  origins_imported: number;
+  notes: string[];
+}
+
+export interface BrowserStateSummary {
+  open: boolean;
+  engine: BrowserEngine;
+  active_tab_id: string | null;
+  active_profile_id: string;
+  tabs: BrowserTab[];
+  profiles: BrowserProfile[];
+  cdp_connected: boolean;
+  cdp_port: number | null;
+  cdp_browser_name: string | null;
+  use_proxy: boolean;
+}
+
+export interface BrowserRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /* Apple HIG Theme-Aware System Semantic Accents per CLI family */
 export const AGENT_META: Record<
   AgentKind,

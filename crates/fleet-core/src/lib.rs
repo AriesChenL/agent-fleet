@@ -410,3 +410,158 @@ pub struct WorkspaceSnapshot {
     #[serde(default)]
     pub saved_at: i64,
 }
+
+// ---------------------------------------------------------------------------
+// Embedded Hybrid Browser Types (Native WebView + Chrome CDP)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserEngine {
+    /// Tauri native child WebView (WKWebView on macOS, WebView2 on Windows)
+    Native,
+    /// Local Chrome / Chromium / Edge controlled over Chrome DevTools Protocol
+    Cdp,
+}
+
+impl Default for BrowserEngine {
+    fn default() -> Self {
+        BrowserEngine::Native
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserProfile {
+    pub id: String,
+    pub name: String,
+    pub data_dir: String,
+    #[serde(default)]
+    pub imported_from: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserTab {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub engine: BrowserEngine,
+    pub profile_id: String,
+    #[serde(default)]
+    pub loading: bool,
+    #[serde(default)]
+    pub can_go_back: bool,
+    #[serde(default)]
+    pub can_go_forward: bool,
+    #[serde(default)]
+    pub cdp_target_id: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BrowserCookie {
+    pub name: String,
+    pub value: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default = "default_cookie_path")]
+    pub path: String,
+    /// Unix timestamp in seconds (supports both Playwright `expires` and Cookie-Editor `expirationDate`)
+    #[serde(default, alias = "expirationDate")]
+    pub expires: Option<f64>,
+    #[serde(default, alias = "httpOnly")]
+    pub http_only: bool,
+    #[serde(default)]
+    pub secure: bool,
+    #[serde(default, alias = "sameSite")]
+    pub same_site: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+fn default_cookie_path() -> String {
+    "/".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BrowserLocalStorageItem {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BrowserOriginStorage {
+    pub origin: String,
+    #[serde(default, alias = "localStorage")]
+    pub local_storage: Vec<BrowserLocalStorageItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BrowserStorageState {
+    #[serde(default)]
+    pub cookies: Vec<BrowserCookie>,
+    #[serde(default)]
+    pub origins: Vec<BrowserOriginStorage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserConsoleEntry {
+    pub level: String,
+    pub text: String,
+    pub timestamp: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserSnapshotResult {
+    pub tab_id: String,
+    pub engine: BrowserEngine,
+    pub url: String,
+    pub title: String,
+    pub snapshot: String,
+    pub element_count: usize,
+    #[serde(default)]
+    pub auth_notice: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserActionResult {
+    pub ok: bool,
+    pub tab_id: String,
+    pub url: String,
+    pub title: String,
+    #[serde(default)]
+    pub data: serde_json::Value,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserImportResult {
+    pub ok: bool,
+    pub profile_id: String,
+    pub cookies_imported: usize,
+    pub origins_imported: usize,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserStateSummary {
+    pub open: bool,
+    pub engine: BrowserEngine,
+    pub active_tab_id: Option<String>,
+    pub active_profile_id: String,
+    pub tabs: Vec<BrowserTab>,
+    pub profiles: Vec<BrowserProfile>,
+    pub cdp_connected: bool,
+    pub cdp_port: Option<u16>,
+    pub cdp_browser_name: Option<String>,
+    pub use_proxy: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+pub struct BrowserRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}

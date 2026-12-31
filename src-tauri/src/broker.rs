@@ -1,3 +1,4 @@
+use crate::browser_manager::BrowserManager;
 use crate::config;
 use crate::metrics;
 use crate::pty_manager::PtyManager;
@@ -7,9 +8,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use fleet_core::{
-    AgentKind, AgentMessage, AgentPreset, AppConfig, DeliveryMode, FleetTemplate, PeekResponse,
-    ProxyCheckResult, ProxyConfig, ProxyHealth, ResourceMetrics, SendMessageRequest,
-    SendMessageResponse, SessionInfo, SessionStatus, SpawnSessionRequest, StatusReportRequest,
+    AgentKind, AgentMessage, AgentPreset, AppConfig, BrowserActionResult, BrowserConsoleEntry,
+    BrowserEngine, BrowserImportResult, BrowserProfile, BrowserSnapshotResult, BrowserStateSummary,
+    BrowserStorageState, BrowserTab, DeliveryMode, FleetTemplate, PeekResponse, ProxyCheckResult,
+    ProxyConfig, ProxyHealth, ResourceMetrics, SendMessageRequest, SendMessageResponse,
+    SessionInfo, SessionStatus, SpawnSessionRequest, StatusReportRequest,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -272,6 +275,7 @@ impl MessageBroker {
 struct HttpState {
     pty: Arc<PtyManager>,
     broker: Arc<MessageBroker>,
+    browser: Arc<BrowserManager>,
     config: Arc<RwLock<AppConfig>>,
     proxy_health: Arc<RwLock<ProxyHealth>>,
     proxy_egress: Arc<RwLock<Option<ProxyCheckResult>>>,
@@ -918,11 +922,422 @@ async fn api_metrics(
     Ok(Json(m))
 }
 
+// ---------------------------------------------------------------------------
+// Embedded Browser IPC Endpoints (for `fleet browser ...` CLI & MCP tools)
+// ---------------------------------------------------------------------------
+
+async fn api_browser_state(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+) -> Result<Json<BrowserStateSummary>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    Ok(Json(state.browser.get_state()))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserOpenRequest {
+    url: String,
+    engine: Option<BrowserEngine>,
+    profile: Option<String>,
+    #[serde(default = "default_true_val")]
+    focus: bool,
+}
+
+fn default_true_val() -> bool {
+    true
+}
+
+async fn api_browser_open(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserOpenRequest>,
+) -> Result<Json<BrowserTab>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let tab = state
+        .browser
+        .create_tab(&req.url, req.engine, req.profile, req.focus)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(tab))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserTabIdRequest {
+    tab_id: Option<String>,
+}
+
+async fn api_browser_switch_tab(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserTabIdRequest>,
+) -> Result<Json<BrowserTab>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let tid = req
+        .tab_id
+        .as_deref()
+        .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "Missing tab_id"))?;
+    let tab = state
+        .browser
+        .switch_tab(tid)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(tab))
+}
+
+async fn api_browser_close_tab(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserTabIdRequest>,
+) -> Result<Json<BrowserStateSummary>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let tid = req
+        .tab_id
+        .or_else(|| state.browser.get_state().active_tab_id)
+        .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "No active browser tab"))?;
+    let summary = state
+        .browser
+        .close_tab(&tid)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(summary))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserGotoRequest {
+    tab_id: Option<String>,
+    url: String,
+}
+
+async fn api_browser_goto(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserGotoRequest>,
+) -> Result<Json<BrowserTab>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let tab = state
+        .browser
+        .navigate(req.tab_id.as_deref(), &req.url)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(tab))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserSnapshotRequest {
+    tab_id: Option<String>,
+    #[serde(default = "default_true_val")]
+    interactive: bool,
+    selector: Option<String>,
+}
+
+async fn api_browser_snapshot(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserSnapshotRequest>,
+) -> Result<Json<BrowserSnapshotResult>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let snap = state
+        .browser
+        .snapshot(req.tab_id.as_deref(), req.interactive, req.selector.as_deref())
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(snap))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserClickRequest {
+    tab_id: Option<String>,
+    target: String,
+}
+
+async fn api_browser_click(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserClickRequest>,
+) -> Result<Json<BrowserActionResult>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let res = state
+        .browser
+        .click(req.tab_id.as_deref(), &req.target)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserFillRequest {
+    tab_id: Option<String>,
+    target: String,
+    value: String,
+}
+
+async fn api_browser_fill(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserFillRequest>,
+) -> Result<Json<BrowserActionResult>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let res = state
+        .browser
+        .fill(req.tab_id.as_deref(), &req.target, &req.value)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserTypeRequest {
+    tab_id: Option<String>,
+    text: String,
+}
+
+async fn api_browser_type(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserTypeRequest>,
+) -> Result<Json<BrowserActionResult>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let res = state
+        .browser
+        .type_text(req.tab_id.as_deref(), &req.text)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserPressRequest {
+    tab_id: Option<String>,
+    key: String,
+}
+
+async fn api_browser_press(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserPressRequest>,
+) -> Result<Json<BrowserActionResult>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let res = state
+        .browser
+        .press_key(req.tab_id.as_deref(), &req.key)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserScrollRequest {
+    tab_id: Option<String>,
+    #[serde(default = "default_scroll_dir")]
+    direction: String,
+    amount: Option<i32>,
+}
+
+fn default_scroll_dir() -> String {
+    "down".to_string()
+}
+
+async fn api_browser_scroll(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserScrollRequest>,
+) -> Result<Json<BrowserActionResult>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let res = state
+        .browser
+        .scroll(req.tab_id.as_deref(), &req.direction, req.amount)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserReadRequest {
+    tab_id: Option<String>,
+    max_chars: Option<usize>,
+}
+
+async fn api_browser_read(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserReadRequest>,
+) -> Result<Json<BrowserActionResult>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let res = state
+        .browser
+        .read_text(req.tab_id.as_deref(), req.max_chars)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserEvalRequest {
+    tab_id: Option<String>,
+    expression: String,
+}
+
+async fn api_browser_eval(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserEvalRequest>,
+) -> Result<Json<BrowserActionResult>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let res = state
+        .browser
+        .eval_js(req.tab_id.as_deref(), &req.expression)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserConsoleRequest {
+    tab_id: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn api_browser_console(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserConsoleRequest>,
+) -> Result<Json<Vec<BrowserConsoleEntry>>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let res = state
+        .browser
+        .get_console(req.tab_id.as_deref(), req.limit)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserScreenshotRequest {
+    tab_id: Option<String>,
+    format: Option<String>,
+    quality: Option<u8>,
+}
+
+async fn api_browser_screenshot(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserScreenshotRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let res = state
+        .browser
+        .capture_screenshot(req.tab_id.as_deref(), req.format.as_deref(), req.quality)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserEngineRequest {
+    engine: BrowserEngine,
+    attach_port: Option<u16>,
+}
+
+async fn api_browser_engine(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserEngineRequest>,
+) -> Result<Json<BrowserStateSummary>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let res = state
+        .browser
+        .switch_engine(req.engine, req.attach_port)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(res))
+}
+
+async fn api_browser_profiles(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<BrowserProfile>>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    Ok(Json(state.browser.list_profiles()))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserCreateProfileRequest {
+    name: String,
+    imported_from: Option<String>,
+}
+
+async fn api_browser_profile_create(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserCreateProfileRequest>,
+) -> Result<Json<BrowserProfile>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let profile = state
+        .browser
+        .create_profile(&req.name, req.imported_from)
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(profile))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserSelectProfileRequest {
+    profile_id: String,
+}
+
+async fn api_browser_profile_select(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserSelectProfileRequest>,
+) -> Result<Json<BrowserStateSummary>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let summary = state
+        .browser
+        .select_profile(&req.profile_id)
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(summary))
+}
+
+#[derive(Deserialize)]
+struct ApiBrowserImportRequest {
+    profile_id: Option<String>,
+    raw_input: String,
+    source_label: Option<String>,
+}
+
+async fn api_browser_import_state(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserImportRequest>,
+) -> Result<Json<BrowserImportResult>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let res = state
+        .browser
+        .import_storage_state(req.profile_id.as_deref(), &req.raw_input, req.source_label)
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(res))
+}
+
+async fn api_browser_export_state(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(req): Json<ApiBrowserTabIdRequest>,
+) -> Result<Json<BrowserStorageState>, (StatusCode, String)> {
+    check_auth(&headers, state.pty.ipc_token()).map_err(|s| err_resp(s, "Unauthorized"))?;
+    let res = state
+        .browser
+        .export_storage_state(req.tab_id.as_deref())
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("{:#}", e)))?;
+    Ok(Json(res))
+}
+
 /// Starts the localhost loopback HTTP IPC server on an ephemeral port (`127.0.0.1:0`).
 /// Works identically across macOS and Windows with zero socket/pipe compatibility issues.
 pub async fn start_ipc_server(
     pty: Arc<PtyManager>,
     broker: Arc<MessageBroker>,
+    browser: Arc<BrowserManager>,
     config: Arc<RwLock<AppConfig>>,
     proxy_health: Arc<RwLock<ProxyHealth>>,
     proxy_egress: Arc<RwLock<Option<ProxyCheckResult>>>,
@@ -935,6 +1350,7 @@ pub async fn start_ipc_server(
     let state = HttpState {
         pty,
         broker,
+        browser,
         config,
         proxy_health,
         proxy_egress,
@@ -962,6 +1378,28 @@ pub async fn start_ipc_server(
         .route("/api/peek", get(api_peek))
         .route("/api/inbox", get(api_inbox))
         .route("/api/status", post(api_status))
+        // Embedded hybrid browser routes
+        .route("/api/browser/state", get(api_browser_state))
+        .route("/api/browser/open", post(api_browser_open))
+        .route("/api/browser/switch", post(api_browser_switch_tab))
+        .route("/api/browser/close", post(api_browser_close_tab))
+        .route("/api/browser/goto", post(api_browser_goto))
+        .route("/api/browser/snapshot", post(api_browser_snapshot))
+        .route("/api/browser/click", post(api_browser_click))
+        .route("/api/browser/fill", post(api_browser_fill))
+        .route("/api/browser/type", post(api_browser_type))
+        .route("/api/browser/press", post(api_browser_press))
+        .route("/api/browser/scroll", post(api_browser_scroll))
+        .route("/api/browser/read", post(api_browser_read))
+        .route("/api/browser/eval", post(api_browser_eval))
+        .route("/api/browser/console", post(api_browser_console))
+        .route("/api/browser/screenshot", post(api_browser_screenshot))
+        .route("/api/browser/engine", post(api_browser_engine))
+        .route("/api/browser/profiles", get(api_browser_profiles))
+        .route("/api/browser/profiles/create", post(api_browser_profile_create))
+        .route("/api/browser/profiles/select", post(api_browser_profile_select))
+        .route("/api/browser/state/import", post(api_browser_import_state))
+        .route("/api/browser/state/export", post(api_browser_export_state))
         .with_state(state);
 
     tokio::spawn(async move {
