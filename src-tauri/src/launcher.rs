@@ -210,10 +210,11 @@ pub fn detect_shell_family(program: &str) -> ShellFamily {
     {
         return ShellFamily::Posix;
     }
-    let stem = Path::new(trimmed)
+    let file_name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let stem = Path::new(file_name)
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or(trimmed)
+        .unwrap_or(file_name)
         .to_ascii_lowercase();
     match stem.as_str() {
         "cmd" => ShellFamily::Cmd,
@@ -232,6 +233,7 @@ pub fn detect_shell_family(program: &str) -> ShellFamily {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn find_command_path(program: &str, enriched_path: &str) -> Option<PathBuf> {
     let p = Path::new(program);
     if p.is_absolute() {
@@ -242,14 +244,11 @@ fn find_command_path(program: &str, enriched_path: &str) -> Option<PathBuf> {
         if candidate.is_file() {
             return Some(candidate);
         }
-        #[cfg(target_os = "windows")]
-        {
-            if !program.contains('.') {
-                for ext in ["exe", "cmd", "bat"] {
-                    let with_ext = dir.join(format!("{}.{}", program, ext));
-                    if with_ext.is_file() {
-                        return Some(with_ext);
-                    }
+        if !program.contains('.') {
+            for ext in ["exe", "cmd", "bat"] {
+                let with_ext = dir.join(format!("{}.{}", program, ext));
+                if with_ext.is_file() {
+                    return Some(with_ext);
                 }
             }
         }
@@ -260,11 +259,11 @@ fn find_command_path(program: &str, enriched_path: &str) -> Option<PathBuf> {
 /// Auto-detects interactive terminals actually installed on this machine.
 /// On Windows, intentionally keeps only PowerShell (7 / Windows PowerShell) and CMD.
 pub fn detect_available_shells(fleet_bin: Option<&Path>) -> Vec<ShellProfile> {
-    let enriched = build_enriched_path(fleet_bin);
     let mut shells: Vec<ShellProfile> = Vec::new();
 
     #[cfg(target_os = "windows")]
     {
+        let enriched = build_enriched_path(fleet_bin);
         // 1. PowerShell 7+ (pwsh), if installed
         let pwsh = find_command_path("pwsh.exe", &enriched).or_else(|| {
             let p = PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe");
@@ -316,6 +315,7 @@ pub fn detect_available_shells(fleet_bin: Option<&Path>) -> Vec<ShellProfile> {
 
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = fleet_bin;
         let mut seen_ids: Vec<String> = Vec::new();
         let mut push_unix = |path_str: &str| {
             let p = Path::new(path_str);
