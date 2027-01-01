@@ -66,6 +66,7 @@ pub fn hide_main_window(app: &AppHandle) {
     if let Some(win) = app.get_window("main") {
         let _ = win.hide();
     }
+    crate::metrics::trim_process_working_set();
 }
 
 fn is_main_window_shown(app: &AppHandle) -> bool {

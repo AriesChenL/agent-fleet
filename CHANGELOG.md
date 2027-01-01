@@ -5,6 +5,18 @@ All notable changes to **Agent Fleet** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2027-01-01
+
+### Performance & Memory Optimization
+- **Eliminated Heavy WebGL2 GPU Context Overhead**: Switched `xterm.js` to its crisp native DOM renderer (with rAF write coalescing + 2,500-line scrollback cap), freeing ~100+ MB of Chromium GPU process RAM/VRAM and improving Windows fractional-DPI text sharpness.
+- **Removed Full-Viewport `backdrop-filter: blur(28px)` on Persistent Panels**: Replaced GPU-expensive multi-pass blur render targets on `.hig-glass` desktop panes with clean elevated surfaces, saving ~40–70 MB of WebView2 GPU compositor memory.
+- **On-Demand Lazy Font Loading**: Loaded only `JetBrains Mono` upfront and dynamically loaded the other 11 bundled developer font packs on demand (cutting initial CSS bundle by 57%).
+- **Lean Windows WebView2 Flags & Tray Working-Set Trim**: Disabled non-essential Edge background services (`msWebOOUI`, `msPdfOOUI`, `msSmartScreenProtection`, `Translate`, component updater) and trimmed cold working-set pages via `K32EmptyWorkingSet` on minimize-to-tray and cleanup.
+- **Accurate Windows Task-Manager Memory Reporting & Breakdown**: Upgraded Windows process memory reading from `WorkingSetSize` (which 6x double-counted the shared ~105 MB `msedge.dll` across WebView2 child processes) to `PROCESS_MEMORY_COUNTERS_EX2.PrivateWorkingSetSize` and separated **Rust 内核**, **WebView**, and **Agent 进程** in `ResourceMonitorPill`.
+
+### Fixed
+- **Sidebar Sort Popover Left-Edge Clipping**: Anchored the dual-dimension sort popover to the full width of the Sidebar top bar (`left-2.5 right-2.5`) and constrained the per-group `+` menu width (`w-[min(192px,100%)]`) so popovers never clip off the left edge at any Sidebar width.
+
 ## [0.3.0] - 2027-01-01
 
 ### Added

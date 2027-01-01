@@ -371,9 +371,15 @@ pub struct SessionResourceUsage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResourceMetrics {
-    /// Resident memory of Agent Fleet main process + WebView helper processes
+    /// Resident / private working-set memory of Agent Fleet main process + WebView helper processes
     pub app_rss_bytes: u64,
-    /// Resident memory of all running CLI agent subtrees (Claude/Codex/Antigravity/Shell/MCP)
+    /// Resident / private working-set memory of the Rust host binary itself (`agent-fleet`)
+    #[serde(default)]
+    pub rust_rss_bytes: u64,
+    /// Resident / private working-set memory of WebView2 / WKWebView helper processes
+    #[serde(default)]
+    pub webview_rss_bytes: u64,
+    /// Resident / private working-set memory of all running CLI agent subtrees (Claude/Codex/Antigravity/Shell/MCP)
     pub agents_rss_bytes: u64,
     /// Total resident memory (app + all running agent subtrees)
     pub total_rss_bytes: u64,

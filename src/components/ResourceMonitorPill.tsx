@@ -110,6 +110,8 @@ export const ResourceMonitorPill: React.FC<ResourceMonitorPillProps> = React.mem
 
     const totalRss = metrics?.total_rss_bytes ?? 0;
     const appRss = metrics?.app_rss_bytes ?? 0;
+    const rustCoreRss = metrics?.rust_rss_bytes ?? 0;
+    const webviewRss = metrics?.webview_rss_bytes ?? Math.max(0, appRss - rustCoreRss);
     const agentsRss = metrics?.agents_rss_bytes ?? 0;
     const rustBuf = metrics?.rust_buffers_bytes ?? 0;
 
@@ -123,8 +125,9 @@ export const ResourceMonitorPill: React.FC<ResourceMonitorPillProps> = React.mem
         : 'var(--hig-green)';
 
     const barTotal = Math.max(totalRss, 1);
-    const appPct = Math.min(100, (appRss / barTotal) * 100);
-    const agentsPct = Math.min(100 - appPct, (agentsRss / barTotal) * 100);
+    const rustPct = Math.min(100, (rustCoreRss / barTotal) * 100);
+    const webviewPct = Math.min(100 - rustPct, (webviewRss / barTotal) * 100);
+    const agentsPct = Math.min(100 - rustPct - webviewPct, (agentsRss / barTotal) * 100);
 
     return (
       <div ref={menuRef} className="relative">
@@ -197,7 +200,7 @@ export const ResourceMonitorPill: React.FC<ResourceMonitorPillProps> = React.mem
                   className="text-[11px] font-medium"
                   style={{ color: 'var(--hig-label-secondary)' }}
                 >
-                  内存占用（RSS）
+                  实际内存（专用工作集）
                 </span>
                 <div className="flex items-baseline gap-1.5 tabular sf-mono">
                   <span
@@ -219,8 +222,13 @@ export const ResourceMonitorPill: React.FC<ResourceMonitorPillProps> = React.mem
               >
                 <div
                   className="h-full transition-all duration-300"
-                  style={{ width: `${appPct}%`, background: 'var(--hig-blue)' }}
-                  title={`主程序与界面: ${formatBytes(appRss)}`}
+                  style={{ width: `${rustPct}%`, background: 'var(--hig-cyan)' }}
+                  title={`Rust 主进程: ${formatBytes(rustCoreRss)}`}
+                />
+                <div
+                  className="h-full transition-all duration-300"
+                  style={{ width: `${webviewPct}%`, background: 'var(--hig-blue)' }}
+                  title={`WebView 渲染进程: ${formatBytes(webviewRss)}`}
                 />
                 <div
                   className="h-full transition-all duration-300"
@@ -238,15 +246,33 @@ export const ResourceMonitorPill: React.FC<ResourceMonitorPillProps> = React.mem
                   >
                     <span
                       className="w-1.5 h-1.5 rounded-full shrink-0"
-                      style={{ background: 'var(--hig-blue)' }}
+                      style={{ background: 'var(--hig-cyan)' }}
                     />
-                    主程序
+                    Rust 内核
                   </div>
                   <div
                     className="sf-mono font-medium tabular"
                     style={{ color: 'var(--hig-label-primary)' }}
                   >
-                    {formatBytes(appRss)}
+                    {formatBytes(rustCoreRss)}
+                  </div>
+                </div>
+                <div className="space-y-0.5">
+                  <div
+                    className="flex items-center gap-1"
+                    style={{ color: 'var(--hig-label-secondary)' }}
+                  >
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ background: 'var(--hig-blue)' }}
+                    />
+                    WebView
+                  </div>
+                  <div
+                    className="sf-mono font-medium tabular"
+                    style={{ color: 'var(--hig-label-primary)' }}
+                  >
+                    {formatBytes(webviewRss)}
                   </div>
                 </div>
                 <div className="space-y-0.5">
@@ -267,24 +293,17 @@ export const ResourceMonitorPill: React.FC<ResourceMonitorPillProps> = React.mem
                     {formatBytes(agentsRss)}
                   </div>
                 </div>
-                <div className="space-y-0.5">
-                  <div
-                    className="flex items-center gap-1"
-                    style={{ color: 'var(--hig-label-secondary)' }}
-                  >
-                    <span
-                      className="w-1.5 h-1.5 rounded-full shrink-0"
-                      style={{ background: 'var(--hig-indigo)' }}
-                    />
-                    内置缓冲
-                  </div>
-                  <div
-                    className="sf-mono font-medium tabular"
-                    style={{ color: 'var(--hig-label-primary)' }}
-                  >
-                    {formatBytes(rustBuf)}
-                  </div>
-                </div>
+              </div>
+
+              <div
+                className="pt-1 flex items-center justify-between text-[10px]"
+                style={{
+                  borderTop: '1px solid var(--hig-hairline)',
+                  color: 'var(--hig-label-tertiary)',
+                }}
+              >
+                <span>Rust 内部终端 / 消息缓冲</span>
+                <span className="sf-mono tabular">{formatBytes(rustBuf)}</span>
               </div>
             </div>
 

@@ -1131,12 +1131,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           transition: resizing ? 'none' : undefined,
         }}
       >
-        {/* Top Bar: Search + New Group + Compact Density */}
+        {/* Top Bar: Search + Sort + New Group + Compact Density */}
         <div
-          className="p-2.5 flex items-center gap-1.5"
+          ref={sortMenuRef}
+          className="relative p-2.5 flex items-center gap-1.5"
           style={{ borderBottom: '1px solid var(--hig-hairline)' }}
         >
-          <div className="relative flex-1">
+          <div className="relative flex-1 min-w-0">
             <Search
               className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
               style={{ color: 'var(--hig-label-tertiary)' }}
@@ -1158,136 +1159,136 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
 
-          {/* Sort Mode Selector Popover (Folder & Session Dimensions) */}
-          <div ref={sortMenuRef} className="relative shrink-0">
-            <button
-              onClick={() => setSortMenuOpen((v) => !v)}
-              title={`排序：文件夹(${sortModeLabel(groupSortMode)}) · 会话(${sortModeLabel(
-                sessionSortMode
-              )})`}
-              className="hig-icon-btn w-7 h-7 rounded-lg flex items-center justify-center shrink-0 cursor-pointer"
-              style={{
-                background: sortMenuOpen ? 'var(--hig-blue-soft)' : 'transparent',
-                color: sortMenuOpen ? 'var(--hig-blue)' : 'var(--hig-label-secondary)',
-              }}
+          {/* Sort Mode Selector Button */}
+          <button
+            onClick={() => setSortMenuOpen((v) => !v)}
+            title={`排序：文件夹(${sortModeLabel(groupSortMode)}) · 会话(${sortModeLabel(
+              sessionSortMode
+            )})`}
+            className="hig-icon-btn w-7 h-7 rounded-lg flex items-center justify-center shrink-0 cursor-pointer"
+            style={{
+              background: sortMenuOpen ? 'var(--hig-blue-soft)' : 'transparent',
+              color: sortMenuOpen ? 'var(--hig-blue)' : 'var(--hig-label-secondary)',
+            }}
+          >
+            <ArrowUpDown className="w-3.5 h-3.5" />
+          </button>
+
+          {/* Full-width anchored Sort Popover (never clips left/right at any sidebar width) */}
+          {sortMenuPresence.mounted && (
+            <div
+              data-state={sortMenuPresence.state}
+              onMouseDown={(e) => e.stopPropagation()}
+              style={{ transformOrigin: 'top center' }}
+              className="hig-popover absolute left-2.5 right-2.5 top-[calc(100%-2px)] z-40 rounded-2xl hig-overlay-surface p-2.5 space-y-2.5"
             >
-              <ArrowUpDown className="w-3.5 h-3.5" />
-            </button>
-
-            {sortMenuPresence.mounted && (
-              <div
-                data-state={sortMenuPresence.state}
-                onMouseDown={(e) => e.stopPropagation()}
-                className="hig-popover absolute right-0 top-9 z-40 w-56 rounded-2xl hig-overlay-surface p-2.5 space-y-2.5"
-              >
-                {/* Dimension 1: Folder / Group */}
-                <div className="space-y-1">
-                  <div
-                    className="px-1 flex items-center justify-between text-[10.5px] font-semibold"
-                    style={{ color: 'var(--hig-label-secondary)' }}
+              {/* Dimension 1: Folder / Group */}
+              <div className="space-y-1">
+                <div
+                  className="px-1 flex items-center justify-between gap-2 text-[10.5px] font-semibold"
+                  style={{ color: 'var(--hig-label-secondary)' }}
+                >
+                  <span className="truncate">文件夹排序</span>
+                  <span
+                    className="text-[10px] font-normal shrink-0"
+                    style={{ color: 'var(--hig-label-tertiary)' }}
                   >
-                    <span>文件夹排序</span>
-                    <span
-                      className="text-[10px] font-normal"
-                      style={{ color: 'var(--hig-label-tertiary)' }}
-                    >
-                      外层分组
-                    </span>
-                  </div>
-                  <div
-                    className="relative grid grid-cols-2 p-0.5 rounded-xl"
-                    style={{
-                      background: 'var(--hig-input-bg)',
-                      border: '1px solid var(--hig-hairline)',
-                    }}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-[9px]"
-                      style={{
-                        background: 'var(--hig-blue-soft)',
-                        border: '1px solid var(--hig-blue-border)',
-                        transform:
-                          groupSortMode === 'created_desc'
-                            ? 'translate3d(100%, 0, 0)'
-                            : 'translate3d(0, 0, 0)',
-                        transition: 'transform 220ms var(--hig-spring-snappy)',
-                      }}
-                    />
-                    {SORT_OPTIONS.map((opt) => {
-                      const active = groupSortMode === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setGroupSortMode(opt.id)}
-                          className="relative z-10 h-7 rounded-[9px] text-[11.5px] font-medium transition-colors duration-150 cursor-pointer"
-                          style={{
-                            color: active ? 'var(--hig-blue)' : 'var(--hig-label-secondary)',
-                          }}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                    外层分组
+                  </span>
                 </div>
-
-                {/* Dimension 2: Session inside Folder */}
-                <div className="space-y-1">
-                  <div
-                    className="px-1 flex items-center justify-between text-[10.5px] font-semibold"
-                    style={{ color: 'var(--hig-label-secondary)' }}
-                  >
-                    <span>会话排序</span>
-                    <span
-                      className="text-[10px] font-normal"
-                      style={{ color: 'var(--hig-label-tertiary)' }}
-                    >
-                      文件夹内
-                    </span>
-                  </div>
-                  <div
-                    className="relative grid grid-cols-2 p-0.5 rounded-xl"
+                <div
+                  className="relative grid grid-cols-2 p-0.5 rounded-xl"
+                  style={{
+                    background: 'var(--hig-input-bg)',
+                    border: '1px solid var(--hig-hairline)',
+                  }}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-[9px]"
                     style={{
-                      background: 'var(--hig-input-bg)',
-                      border: '1px solid var(--hig-hairline)',
+                      background: 'var(--hig-blue-soft)',
+                      border: '1px solid var(--hig-blue-border)',
+                      transform:
+                        groupSortMode === 'created_desc'
+                          ? 'translate3d(100%, 0, 0)'
+                          : 'translate3d(0, 0, 0)',
+                      transition: 'transform 220ms var(--hig-spring-snappy)',
                     }}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-[9px]"
-                      style={{
-                        background: 'var(--hig-blue-soft)',
-                        border: '1px solid var(--hig-blue-border)',
-                        transform:
-                          sessionSortMode === 'created_desc'
-                            ? 'translate3d(100%, 0, 0)'
-                            : 'translate3d(0, 0, 0)',
-                        transition: 'transform 220ms var(--hig-spring-snappy)',
-                      }}
-                    />
-                    {SORT_OPTIONS.map((opt) => {
-                      const active = sessionSortMode === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setSessionSortMode(opt.id)}
-                          className="relative z-10 h-7 rounded-[9px] text-[11.5px] font-medium transition-colors duration-150 cursor-pointer"
-                          style={{
-                            color: active ? 'var(--hig-blue)' : 'var(--hig-label-secondary)',
-                          }}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  />
+                  {SORT_OPTIONS.map((opt) => {
+                    const active = groupSortMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setGroupSortMode(opt.id)}
+                        className="relative z-10 h-7 rounded-[9px] text-[11.5px] font-medium transition-colors duration-150 cursor-pointer"
+                        style={{
+                          color: active ? 'var(--hig-blue)' : 'var(--hig-label-secondary)',
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-            )}
-          </div>
+
+              {/* Dimension 2: Session inside Folder */}
+              <div className="space-y-1">
+                <div
+                  className="px-1 flex items-center justify-between gap-2 text-[10.5px] font-semibold"
+                  style={{ color: 'var(--hig-label-secondary)' }}
+                >
+                  <span className="truncate">会话排序</span>
+                  <span
+                    className="text-[10px] font-normal shrink-0"
+                    style={{ color: 'var(--hig-label-tertiary)' }}
+                  >
+                    文件夹内
+                  </span>
+                </div>
+                <div
+                  className="relative grid grid-cols-2 p-0.5 rounded-xl"
+                  style={{
+                    background: 'var(--hig-input-bg)',
+                    border: '1px solid var(--hig-hairline)',
+                  }}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-[9px]"
+                    style={{
+                      background: 'var(--hig-blue-soft)',
+                      border: '1px solid var(--hig-blue-border)',
+                      transform:
+                        sessionSortMode === 'created_desc'
+                          ? 'translate3d(100%, 0, 0)'
+                          : 'translate3d(0, 0, 0)',
+                      transition: 'transform 220ms var(--hig-spring-snappy)',
+                    }}
+                  />
+                  {SORT_OPTIONS.map((opt) => {
+                    const active = sessionSortMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSessionSortMode(opt.id)}
+                        className="relative z-10 h-7 rounded-[9px] text-[11.5px] font-medium transition-colors duration-150 cursor-pointer"
+                        style={{
+                          color: active ? 'var(--hig-blue)' : 'var(--hig-label-secondary)',
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
 
           <button
             ref={newGroupBtnRef}
@@ -1541,7 +1542,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <div
                         ref={groupMenuRef}
                         onMouseDown={(e) => e.stopPropagation()}
-                        className="absolute right-0 top-7 z-40 w-48 rounded-2xl hig-sheet p-1.5 space-y-0.5"
+                        className="absolute right-0 top-7 z-40 w-[min(192px,100%)] rounded-2xl hig-sheet p-1.5 space-y-0.5"
                       >
                         <div
                           className="px-2 py-1 text-[10px] font-medium truncate"

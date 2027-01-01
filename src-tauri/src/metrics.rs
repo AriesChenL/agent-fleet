@@ -68,7 +68,8 @@ fn snapshot_process_table() -> HashMap<u32, ProcEntry> {
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::ProcessStatus::{
-        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+        PROCESS_MEMORY_COUNTERS_EX2,
     };
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
@@ -91,15 +92,34 @@ fn snapshot_process_table() -> HashMap<u32, ProcEntry> {
                 if pid != 0 {
                     let hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
                     if !hproc.is_null() {
-                        let mut pmc: PROCESS_MEMORY_COUNTERS = zeroed();
-                        pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+                        // Prefer PrivateWorkingSetSize (EX2) — matches Windows Task Manager's exact
+                        // "Memory (Private Working Set)" metric and avoids counting shared DLLs
+                        // (like the ~105 MB msedge.dll) 6x across every WebView2 child process.
+                        let mut pmc2: PROCESS_MEMORY_COUNTERS_EX2 = zeroed();
+                        pmc2.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
                         if K32GetProcessMemoryInfo(
                             hproc,
-                            &mut pmc,
-                            size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                            &mut pmc2 as *mut PROCESS_MEMORY_COUNTERS_EX2 as *mut PROCESS_MEMORY_COUNTERS,
+                            size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
                         ) != 0
+                            && pmc2.PrivateWorkingSetSize > 0
                         {
-                            rss_bytes = pmc.WorkingSetSize as u64;
+                            rss_bytes = pmc2.PrivateWorkingSetSize as u64;
+                        } else {
+                            let mut pmc_ex: PROCESS_MEMORY_COUNTERS_EX = zeroed();
+                            pmc_ex.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+                            if K32GetProcessMemoryInfo(
+                                hproc,
+                                &mut pmc_ex as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
+                                size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+                            ) != 0
+                            {
+                                rss_bytes = if pmc_ex.PrivateUsage > 0 {
+                                    pmc_ex.PrivateUsage as u64
+                                } else {
+                                    pmc_ex.WorkingSetSize as u64
+                                };
+                            }
                         }
                         CloseHandle(hproc);
                     }
@@ -123,6 +143,16 @@ fn snapshot_process_table() -> HashMap<u32, ProcEntry> {
         CloseHandle(snap);
     }
     table
+}
+
+/// Gently trims cold working-set pages for the current host process (e.g. on minimize-to-tray or cleanup).
+pub fn trim_process_working_set() {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+    }
 }
 
 fn dir_size_bytes(path: &Path, max_depth: usize) -> u64 {
@@ -283,6 +313,8 @@ pub fn collect_resource_metrics(pty: &PtyManager, broker: &MessageBroker) -> Res
         .filter_map(|pid| proc_table.get(pid))
         .map(|e| e.rss_bytes)
         .sum();
+    let rust_rss_bytes: u64 = proc_table.get(&app_pid).map(|e| e.rss_bytes).unwrap_or(0);
+    let webview_rss_bytes: u64 = app_rss_bytes.saturating_sub(rust_rss_bytes);
     let agents_rss_bytes: u64 = claimed_agent_pids
         .iter()
         .filter_map(|pid| proc_table.get(pid))
@@ -302,6 +334,8 @@ pub fn collect_resource_metrics(pty: &PtyManager, broker: &MessageBroker) -> Res
 
     ResourceMetrics {
         app_rss_bytes,
+        rust_rss_bytes,
+        webview_rss_bytes,
         agents_rss_bytes,
         total_rss_bytes,
         rust_buffers_bytes,
@@ -332,6 +366,8 @@ pub fn cleanup_stale_temp_files(pty: &PtyManager) -> StorageCleanupResult {
             }
         }
     }
+
+    trim_process_working_set();
 
     StorageCleanupResult {
         removed_files,

@@ -329,6 +329,7 @@ pub fn run() {
                 if let Some(win) = app_handle.get_window(&label) {
                     api.prevent_close();
                     let _ = win.hide();
+                    metrics::trim_process_working_set();
                 }
             }
         }

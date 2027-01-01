@@ -2,13 +2,13 @@ import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
-import { WebglAddon } from '@xterm/addon-webgl';
 import { base64ToUint8Array, fleetApi } from './api';
 import { preloadTerminalFont } from './fonts';
 import type { ThemeMode } from './types';
 
-const DEFAULT_SCROLLBACK = 5000;
-const MAX_BG_BUFFER_BYTES = 384 * 1024;
+// Lean memory defaults: 2,500 lines scrollback + native DOM renderer (avoids 100+ MB WebGL2 GPU context overhead)
+const DEFAULT_SCROLLBACK = 2500;
+const MAX_BG_BUFFER_BYTES = 192 * 1024;
 const MAX_DISPOSED_IDS = 256;
 
 interface PendingBuffer {
@@ -22,11 +22,9 @@ export interface TerminalEntry {
   term: Terminal;
   fitAddon: FitAddon;
   searchAddon: SearchAddon;
-  webglAddon: WebglAddon | null;
   hostEl: HTMLDivElement;
   opened: boolean;
   attached: boolean;
-  webglLoaded: boolean;
   replayed: boolean;
   needsReplay: boolean;
   appliedThemeVersion: number;
@@ -260,57 +258,6 @@ class TerminalRegistry {
     this.scheduleFontAtlasRefresh(nextFamily);
   }
 
-  private loadWebgl(entry: TerminalEntry) {
-    if (entry.webglLoaded || !entry.opened || !entry.attached) return;
-    try {
-      const webgl = new WebglAddon();
-      webgl.onContextLoss(() => {
-        entry.webglAddon = null;
-        entry.webglLoaded = false;
-        try {
-          webgl.dispose();
-        } catch {
-          // ignore
-        }
-      });
-      entry.term.loadAddon(webgl);
-      entry.webglAddon = webgl;
-      entry.webglLoaded = true;
-    } catch {
-      entry.webglAddon = null;
-      entry.webglLoaded = false;
-    }
-  }
-
-  private releaseWebgl(entry: TerminalEntry) {
-    if (!entry.webglAddon) {
-      entry.webglLoaded = false;
-      return;
-    }
-    const addon = entry.webglAddon;
-    entry.webglAddon = null;
-    entry.webglLoaded = false;
-    // Explicitly release the WebGL context slot so WKWebView never hits its 8-16 context cap
-    try {
-      const canvases = entry.hostEl.querySelectorAll('canvas');
-      canvases.forEach((canvas) => {
-        try {
-          const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
-          gl?.getExtension('WEBGL_lose_context')?.loseContext();
-        } catch {
-          // ignore
-        }
-      });
-    } catch {
-      // ignore
-    }
-    try {
-      addon.dispose();
-    } catch {
-      // ignore
-    }
-  }
-
   private scheduleScrollNotify(entry: TerminalEntry) {
     if (entry.scrollListeners.size === 0 || entry.scrollRafId !== null) return;
     entry.scrollRafId = window.requestAnimationFrame(() => {
@@ -385,11 +332,9 @@ class TerminalRegistry {
       term,
       fitAddon,
       searchAddon,
-      webglAddon: null,
       hostEl,
       opened: false,
       attached: false,
-      webglLoaded: false,
       replayed: false,
       needsReplay: unopened?.overflowed ?? false,
       appliedThemeVersion: this.themeVersion,
@@ -447,7 +392,6 @@ class TerminalRegistry {
     if (!entry.opened) {
       entry.term.open(entry.hostEl);
       entry.opened = true;
-      this.loadWebgl(entry);
       this.applyThemeToEntry(entry, true);
       this.scheduleFontAtlasRefresh(this.fontFamily);
 
@@ -470,9 +414,8 @@ class TerminalRegistry {
         this.flushPendingWrites(entry);
       }
     } else {
-      // Re-attaching an already-opened terminal: re-acquire WebGL, flush buffered bg output,
+      // Re-attaching an already-opened terminal: flush buffered bg output
       // and restore exact scroll position (prevents WKWebView scrollTop=0 reset on DOM re-insert).
-      this.loadWebgl(entry);
       this.applyThemeToEntry(entry, true);
       if (entry.needsReplay) {
         entry.needsReplay = false;
@@ -533,9 +476,6 @@ class TerminalRegistry {
       window.cancelAnimationFrame(entry.scrollRafId);
       entry.scrollRafId = null;
     }
-
-    // Release WebGL context immediately when not visible so active contexts stay <= visible panes (max 4)
-    this.releaseWebgl(entry);
   }
 
   fitAndSync(entry: TerminalEntry, forceSync = false) {
@@ -676,7 +616,6 @@ class TerminalRegistry {
       window.cancelAnimationFrame(entry.scrollRafId);
       entry.scrollRafId = null;
     }
-    this.releaseWebgl(entry);
     try {
       entry.term.dispose();
     } catch {

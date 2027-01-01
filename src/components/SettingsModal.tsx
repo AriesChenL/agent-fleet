@@ -26,6 +26,7 @@ import { fleetApi, isTauriRuntime } from '../api';
 import {
   BUNDLED_FONT_PRESETS,
   SYSTEM_FONT_PRESETS,
+  loadAllBundledFonts,
   matchesFontPreset,
   preloadTerminalFont,
   type FontPreset,
@@ -466,12 +467,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     config.browser_use_proxy,
   ]);
 
-  // Warm up bundled developer fonts when entering the Terminal & Typography gallery
+  // Lazily load all 12 bundled developer font packs only when entering the Terminal & Typography gallery
   useEffect(() => {
     if (open && section === 'terminal') {
-      for (const fp of BUNDLED_FONT_PRESETS) {
-        void preloadTerminalFont(fp.value);
-      }
+      void loadAllBundledFonts();
     }
   }, [open, section]);
 

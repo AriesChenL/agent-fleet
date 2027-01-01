@@ -1,27 +1,7 @@
-// Bundled offline-ready developer monospace fonts (regular + semibold/bold weights,
-// including box-drawing / symbol / Powerline subsets in each font's 400/600/700 CSS)
+// Only load the default primary font upfront to keep initial CSS/font memory tiny;
+// the other 11 bundled developer fonts load lazily on demand (active config or Settings gallery).
 import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/600.css';
-import '@fontsource/maple-mono/400.css';
-import '@fontsource/maple-mono/600.css';
-import '@fontsource-variable/geist-mono';
-import '@fontsource/fira-code/400.css';
-import '@fontsource/fira-code/600.css';
-import '@fontsource-variable/cascadia-code';
-import '@fontsource/ibm-plex-mono/400.css';
-import '@fontsource/ibm-plex-mono/600.css';
-import '@fontsource/source-code-pro/400.css';
-import '@fontsource/source-code-pro/600.css';
-import '@fontsource/victor-mono/400.css';
-import '@fontsource/victor-mono/600.css';
-import '@fontsource/inconsolata/400.css';
-import '@fontsource/inconsolata/600.css';
-import '@fontsource/roboto-mono/400.css';
-import '@fontsource/roboto-mono/600.css';
-import '@fontsource/ubuntu-mono/400.css';
-import '@fontsource/ubuntu-mono/700.css';
-import '@fontsource/space-mono/400.css';
-import '@fontsource/space-mono/700.css';
 
 const CJK_FALLBACK = '"Microsoft YaHei UI", "PingFang SC", "Noto Sans Mono CJK SC", monospace';
 
@@ -190,6 +170,74 @@ export const ALL_FONT_PRESETS: FontPreset[] = [
   ...SYSTEM_FONT_PRESETS,
 ];
 
+const LAZY_FONT_LOADERS: Record<string, () => Promise<unknown>> = {
+  'maple-mono': () =>
+    Promise.all([
+      import('@fontsource/maple-mono/400.css'),
+      import('@fontsource/maple-mono/600.css'),
+    ]),
+  'geist-mono': () => import('@fontsource-variable/geist-mono'),
+  'fira-code': () =>
+    Promise.all([
+      import('@fontsource/fira-code/400.css'),
+      import('@fontsource/fira-code/600.css'),
+    ]),
+  'cascadia-code': () => import('@fontsource-variable/cascadia-code'),
+  'ibm-plex-mono': () =>
+    Promise.all([
+      import('@fontsource/ibm-plex-mono/400.css'),
+      import('@fontsource/ibm-plex-mono/600.css'),
+    ]),
+  'source-code-pro': () =>
+    Promise.all([
+      import('@fontsource/source-code-pro/400.css'),
+      import('@fontsource/source-code-pro/600.css'),
+    ]),
+  'victor-mono': () =>
+    Promise.all([
+      import('@fontsource/victor-mono/400.css'),
+      import('@fontsource/victor-mono/600.css'),
+    ]),
+  inconsolata: () =>
+    Promise.all([
+      import('@fontsource/inconsolata/400.css'),
+      import('@fontsource/inconsolata/600.css'),
+    ]),
+  'roboto-mono': () =>
+    Promise.all([
+      import('@fontsource/roboto-mono/400.css'),
+      import('@fontsource/roboto-mono/600.css'),
+    ]),
+  'ubuntu-mono': () =>
+    Promise.all([
+      import('@fontsource/ubuntu-mono/400.css'),
+      import('@fontsource/ubuntu-mono/700.css'),
+    ]),
+  'space-mono': () =>
+    Promise.all([
+      import('@fontsource/space-mono/400.css'),
+      import('@fontsource/space-mono/700.css'),
+    ]),
+};
+
+const loadedPackPromises = new Map<string, Promise<unknown>>();
+
+export function loadFontPackById(id: string): Promise<unknown> {
+  const loader = LAZY_FONT_LOADERS[id];
+  if (!loader) return Promise.resolve();
+  let p = loadedPackPromises.get(id);
+  if (!p) {
+    p = loader().catch(() => {});
+    loadedPackPromises.set(id, p);
+  }
+  return p;
+}
+
+export async function loadAllBundledFonts(): Promise<void> {
+  await Promise.allSettled(Object.keys(LAZY_FONT_LOADERS).map((id) => loadFontPackById(id)));
+  await Promise.allSettled(BUNDLED_FONT_PRESETS.map((fp) => preloadTerminalFont(fp.value)));
+}
+
 export function extractPrimaryFontFamily(fontStack: string): string | null {
   const first = fontStack.split(',')[0]?.trim();
   if (!first) return null;
@@ -200,11 +248,26 @@ export function extractPrimaryFontFamily(fontStack: string): string | null {
   return cleaned;
 }
 
+export function matchesFontPreset(currentStack: string, preset: FontPreset): boolean {
+  const cur = currentStack.trim().toLowerCase();
+  if (cur === preset.value.toLowerCase()) return true;
+  const primary = extractPrimaryFontFamily(currentStack)?.toLowerCase();
+  if (!primary) return false;
+  return (
+    primary === preset.primaryFamily.toLowerCase() ||
+    primary === preset.label.toLowerCase()
+  );
+}
+
 /**
- * Ensures the active webfont weights are loaded into document.fonts before xterm.js
- * rasterizes glyphs into its WebGL texture atlas.
+ * Lazily injects the bundled CSS chunk (if matching a bundled preset) and ensures
+ * the active webfont weights are loaded into document.fonts before xterm.js renders.
  */
 export async function preloadTerminalFont(fontStack: string): Promise<void> {
+  const matched = BUNDLED_FONT_PRESETS.find((fp) => matchesFontPreset(fontStack, fp));
+  if (matched) {
+    await loadFontPackById(matched.id);
+  }
   if (typeof document === 'undefined' || !('fonts' in document)) return;
   const primary = extractPrimaryFontFamily(fontStack);
   if (!primary) return;
@@ -217,15 +280,4 @@ export async function preloadTerminalFont(fontStack: string): Promise<void> {
   } catch {
     // ignore invalid font family syntax from custom user input
   }
-}
-
-export function matchesFontPreset(currentStack: string, preset: FontPreset): boolean {
-  const cur = currentStack.trim().toLowerCase();
-  if (cur === preset.value.toLowerCase()) return true;
-  const primary = extractPrimaryFontFamily(currentStack)?.toLowerCase();
-  if (!primary) return false;
-  return (
-    primary === preset.primaryFamily.toLowerCase() ||
-    primary === preset.label.toLowerCase()
-  );
 }

@@ -221,6 +221,8 @@ export interface SessionResourceUsage {
 
 export interface ResourceMetrics {
   app_rss_bytes: number;
+  rust_rss_bytes?: number;
+  webview_rss_bytes?: number;
   agents_rss_bytes: number;
   total_rss_bytes: number;
   rust_buffers_bytes: number;
