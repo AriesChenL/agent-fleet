@@ -310,6 +310,23 @@ fn default_groups() -> Vec<String> {
     vec!["Default".to_string()]
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShellProfile {
+    /// Stable identifier: "pwsh" | "powershell" | "cmd" | "git-bash" | "wsl" | "zsh" | "bash" | "fish"
+    pub id: String,
+    /// Human-readable label shown in terminal picker & settings
+    pub label: String,
+    /// Compact badge shown on sidebar / pane header: "PWSH" | "PS" | "CMD" | "BASH" | "WSL" | "ZSH" | "SH"
+    pub short: String,
+    /// Executable name or full path
+    pub program: String,
+    /// Default interactive launch arguments
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Syntax family for in-place commands: "powershell" | "cmd" | "posix"
+    pub family: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub presets: Vec<AgentPreset>,
@@ -317,12 +334,20 @@ pub struct AppConfig {
     #[serde(default = "default_groups")]
     pub groups: Vec<String>,
     pub default_cwd: String,
+    #[serde(default)]
+    pub default_shell: Option<String>,
     pub font_size: u16,
     pub font_family: String,
     #[serde(default = "default_line_height")]
     pub line_height: f32,
     #[serde(default)]
     pub proxy: ProxyConfig,
+    /// Optional custom directory for embedded browser user data (WebView2/WKWebView cookies, storage & cache).
+    #[serde(default)]
+    pub browser_data_dir: Option<String>,
+    /// Whether the embedded browser routes new tabs through the configured local proxy by default.
+    #[serde(default)]
+    pub browser_use_proxy: bool,
 }
 
 /// Environment variable names shared between Agent Fleet desktop app and `fleet` CLI/MCP bridge.
@@ -564,6 +589,39 @@ pub struct BrowserRect {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserViewportSlot {
+    pub tab_id: String,
+    pub rect: BrowserRect,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserActivityEvent {
+    pub tab_id: String,
+    pub action: String,
+    pub detail: String,
+    pub timestamp: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserStorageInfo {
+    pub config_dir: String,
+    pub browser_data_dir: String,
+    pub default_browser_data_dir: String,
+    pub is_custom_browser_dir: bool,
+    pub browser_data_bytes: u64,
+    pub browser_open_tab_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserStorageMigrationResult {
+    pub old_dir: String,
+    pub new_dir: String,
+    pub files_copied: usize,
+    pub bytes_copied: u64,
+    pub tabs_reopened: usize,
 }
 
 // ---------------------------------------------------------------------------

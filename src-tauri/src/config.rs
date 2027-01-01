@@ -25,6 +25,78 @@ pub fn workspace_state_path() -> PathBuf {
     config_dir().join("workspace-state.json")
 }
 
+pub fn default_browser_data_dir() -> PathBuf {
+    config_dir().join("browser-profiles").join("default")
+}
+
+pub fn expand_path_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+pub fn effective_browser_data_dir(cfg: &AppConfig) -> PathBuf {
+    match cfg
+        .browser_data_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(custom) => expand_path_tilde(custom),
+        None => default_browser_data_dir(),
+    }
+}
+
+pub fn open_directory_in_os(path: &str) -> anyhow::Result<()> {
+    let resolved = expand_path_tilde(path);
+    if !resolved.exists() {
+        let _ = fs::create_dir_all(&resolved);
+    }
+    let target = resolved.to_string_lossy().to_string();
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer.exe").arg(&target).spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(&target).spawn()?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open").arg(&target).spawn()?;
+    }
+    Ok(())
+}
+
+pub fn dir_size_bytes(path: &std::path::Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    let mut total = 0u64;
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            total = total.saturating_add(dir_size_bytes(&entry.path()));
+        }
+    }
+    total
+}
+
 pub fn load_workspace_snapshot() -> WorkspaceSnapshot {
     let path = workspace_state_path();
     if let Ok(content) = fs::read_to_string(&path) {
@@ -189,10 +261,13 @@ pub fn default_config() -> AppConfig {
         fleets,
         groups: vec!["Default".into()],
         default_cwd: default_home_dir(),
+        default_shell: None,
         font_size: 13,
-        font_family: "\"SF Mono\", ui-monospace, Menlo, Consolas, monospace".into(),
+        font_family: "\"JetBrains Mono\", \"Microsoft YaHei UI\", \"PingFang SC\", ui-monospace, Menlo, Consolas, monospace".into(),
         line_height: 1.28,
         proxy: ProxyConfig::default(),
+        browser_data_dir: None,
+        browser_use_proxy: false,
     }
 }
 

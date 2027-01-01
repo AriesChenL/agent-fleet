@@ -4,6 +4,7 @@ import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { base64ToUint8Array, fleetApi } from './api';
+import { preloadTerminalFont } from './fonts';
 import type { ThemeMode } from './types';
 
 const DEFAULT_SCROLLBACK = 5000;
@@ -101,25 +102,102 @@ function mergeChunks(chunks: Uint8Array[], totalBytes: number): Uint8Array {
   return merged;
 }
 
+function readInitialThemeMode(): ThemeMode {
+  if (typeof window !== 'undefined') {
+    const saved = window.localStorage.getItem('agent-fleet-theme');
+    if (saved === 'light' || saved === 'dark') return saved;
+  }
+  if (typeof document !== 'undefined') {
+    const attr = document.documentElement.getAttribute('data-theme');
+    if (attr === 'light' || attr === 'dark') return attr;
+  }
+  return 'dark';
+}
+
 class TerminalRegistry {
   private map = new Map<string, TerminalEntry>();
   private unopenedBuffers = new Map<string, PendingBuffer>();
   private disposedIds = new Set<string>();
   private fontSize = 13;
-  private fontFamily = '"SF Mono", ui-monospace, Menlo, Consolas, monospace';
+  private fontFamily = '"JetBrains Mono", "Microsoft YaHei UI", "PingFang SC", ui-monospace, Menlo, Consolas, monospace';
   private lineHeight = 1.28;
-  private themeMode: ThemeMode = 'dark';
+  private themeMode: ThemeMode = readInitialThemeMode();
   private themeVersion = 1;
   private appearanceVersion = 1;
+  private fontLoadSeq = 0;
+
+  constructor() {
+    if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+      const observer = new MutationObserver(() => {
+        const attr = document.documentElement.getAttribute('data-theme');
+        if (attr === 'light' || attr === 'dark') {
+          this.setTheme(attr);
+        }
+      });
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-theme'],
+      });
+    }
+  }
 
   private currentTheme(): ITheme {
     return this.themeMode === 'light' ? LIGHT_THEME : DARK_THEME;
   }
 
-  private applyThemeToEntry(entry: TerminalEntry) {
-    if (entry.appliedThemeVersion === this.themeVersion) return;
-    entry.term.options.theme = this.currentTheme();
+  private applyThemeToEntry(entry: TerminalEntry, force = false) {
+    const target = this.currentTheme();
+    const currentBg = entry.term.options.theme?.background;
+    if (
+      !force &&
+      entry.appliedThemeVersion === this.themeVersion &&
+      currentBg === target.background
+    ) {
+      return;
+    }
+    entry.term.options.theme = { ...target };
     entry.appliedThemeVersion = this.themeVersion;
+    const viewport = entry.hostEl.querySelector('.xterm-viewport') as HTMLElement | null;
+    if (viewport && target.background) {
+      viewport.style.backgroundColor = target.background;
+    }
+    if (entry.opened && entry.attached) {
+      try {
+        entry.term.clearTextureAtlas();
+      } catch {
+        // ignore if renderer not ready
+      }
+      if (entry.term.rows > 0) {
+        entry.term.refresh(0, entry.term.rows - 1);
+      }
+    }
+  }
+
+  private refreshEntryGlyphs(entry: TerminalEntry, shouldFit: boolean) {
+    if (!entry.opened || !entry.attached) return;
+    try {
+      entry.term.clearTextureAtlas();
+    } catch {
+      // ignore if canvas renderer or disposed
+    }
+    if (shouldFit) {
+      this.fitAndSync(entry);
+    }
+    if (entry.term.rows > 0) {
+      entry.term.refresh(0, entry.term.rows - 1);
+    }
+  }
+
+  private scheduleFontAtlasRefresh(fontStack: string) {
+    const seq = ++this.fontLoadSeq;
+    void preloadTerminalFont(fontStack).then(() => {
+      if (seq !== this.fontLoadSeq) return;
+      for (const entry of this.map.values()) {
+        if (entry.opened && entry.attached) {
+          this.refreshEntryGlyphs(entry, true);
+        }
+      }
+    });
   }
 
   private applyAppearanceToEntry(entry: TerminalEntry, shouldFit: boolean) {
@@ -139,24 +217,28 @@ class TerminalRegistry {
     }
     entry.appliedAppearanceVersion = this.appearanceVersion;
     if (changed && shouldFit && entry.opened && entry.attached) {
-      this.fitAndSync(entry);
+      this.refreshEntryGlyphs(entry, true);
     }
   }
 
   setTheme(mode: ThemeMode) {
-    if (this.themeMode === mode) return;
+    const changed = this.themeMode !== mode;
     this.themeMode = mode;
-    this.themeVersion += 1;
-    // Update attached terminals immediately; detached terminals update lazily on attach
+    if (changed) {
+      this.themeVersion += 1;
+    }
+    // Always sync attached terminals (self-heals after HMR or WebGL context restore)
     for (const entry of this.map.values()) {
       if (entry.attached) {
-        this.applyThemeToEntry(entry);
+        this.applyThemeToEntry(entry, changed);
       }
     }
   }
 
   setAppearance(fontSize: number, fontFamily: string, lineHeight = 1.28) {
-    const nextFamily = fontFamily || '"SF Mono", ui-monospace, Menlo, Consolas, monospace';
+    const nextFamily =
+      fontFamily ||
+      '"JetBrains Mono", "Microsoft YaHei UI", "PingFang SC", ui-monospace, Menlo, Consolas, monospace';
     const nextLineHeight = Math.max(1.0, Math.min(1.8, lineHeight || 1.28));
     if (
       this.fontSize === fontSize &&
@@ -175,6 +257,7 @@ class TerminalRegistry {
         this.applyAppearanceToEntry(entry, true);
       }
     }
+    this.scheduleFontAtlasRefresh(nextFamily);
   }
 
   private loadWebgl(entry: TerminalEntry) {
@@ -352,6 +435,12 @@ class TerminalRegistry {
       container.appendChild(entry.hostEl);
     }
 
+    const domTheme = readInitialThemeMode();
+    if (domTheme !== this.themeMode) {
+      this.themeMode = domTheme;
+      this.themeVersion += 1;
+    }
+
     this.applyThemeToEntry(entry);
     this.applyAppearanceToEntry(entry, false);
 
@@ -359,6 +448,8 @@ class TerminalRegistry {
       entry.term.open(entry.hostEl);
       entry.opened = true;
       this.loadWebgl(entry);
+      this.applyThemeToEntry(entry, true);
+      this.scheduleFontAtlasRefresh(this.fontFamily);
 
       if (entry.needsReplay || (!entry.replayed && entry.pendingBytes === 0)) {
         entry.replayed = true;
@@ -382,6 +473,7 @@ class TerminalRegistry {
       // Re-attaching an already-opened terminal: re-acquire WebGL, flush buffered bg output,
       // and restore exact scroll position (prevents WKWebView scrollTop=0 reset on DOM re-insert).
       this.loadWebgl(entry);
+      this.applyThemeToEntry(entry, true);
       if (entry.needsReplay) {
         entry.needsReplay = false;
         entry.pendingWrites = [];
@@ -599,3 +691,10 @@ class TerminalRegistry {
 }
 
 export const terminalRegistry = new TerminalRegistry();
+
+// Prevent Vite HMR from splitting the singleton across hot updates (which would leave
+// already-mounted xterm instances orphaned from theme/appearance updates).
+const hmr = (import.meta as ImportMeta & { hot?: { decline?: () => void } }).hot;
+if (hmr?.decline) {
+  hmr.decline();
+}

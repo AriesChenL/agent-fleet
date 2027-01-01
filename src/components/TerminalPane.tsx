@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
-  Bell,
   Check,
   ChevronDown,
   ChevronUp,
@@ -24,6 +23,7 @@ import { usePresence } from '../hooks/usePresence';
 import { terminalRegistry } from '../terminalRegistry';
 import {
   AGENT_META,
+  sessionBadgeShort,
   type AgentKind,
   type AgentPreset,
   type ProxyCheckResult,
@@ -32,6 +32,7 @@ import {
   type SessionInfo,
 } from '../types';
 import { HigSwitch } from './HigControls';
+import { AgentIcon, AgentIconTile } from './AgentIcon';
 
 interface TerminalPaneProps {
   session: SessionInfo;
@@ -59,8 +60,12 @@ interface TerminalPaneProps {
   onRunProxyCheck: () => void;
   onOpenProxySettings: () => void;
   onDismissAttention: () => void;
-  onClose: () => void;
-  onResume: (extraArgs?: string[], useProxy?: boolean) => void;
+  onHide: () => void;
+  onResume: (
+    extraArgs?: string[],
+    useProxy?: boolean,
+    continueSession?: boolean
+  ) => void;
   onRelaunch: (useProxy?: boolean) => void;
   onOpenQuickSend: (targetName: string) => void;
   onNotify: (msg: string) => void;
@@ -85,8 +90,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
   onToggleProxy,
   onRunProxyCheck,
   onOpenProxySettings,
-  onDismissAttention,
-  onClose,
+  onHide,
   onResume,
   onRelaunch,
   onOpenQuickSend,
@@ -98,14 +102,16 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchTimerRef = useRef<number | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
 
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [proxyPopoverOpen, setProxyPopoverOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [confirmAction, setConfirmAction] = useState<'close' | 'relaunch' | null>(null);
+  const [confirmAction, setConfirmAction] = useState<'relaunch' | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchMiss, setSearchMiss] = useState(false);
   const [scrolledUp, setScrolledUp] = useState(false);
+  const [closing, setClosing] = useState(false);
 
   const promotePresence = usePresence(promoteOpen, 170);
   const proxyPresence = usePresence(proxyPopoverOpen, 170);
@@ -197,9 +203,18 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
   }, [session.id]);
 
   useEffect(() => {
+    setClosing(false);
+    if (closeTimerRef.current) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, [session.id]);
+
+  useEffect(() => {
     return () => {
       if (searchTimerRef.current) window.clearTimeout(searchTimerRef.current);
       if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
+      if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
     };
   }, []);
 
@@ -243,21 +258,27 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
     setSearchMiss(!found);
   };
 
-  const handleCloseClick = (e: React.MouseEvent) => {
+  const handleHideClick = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (session.status === 'exited' || e.shiftKey || confirmAction === 'close') {
-      setConfirmAction(null);
-      onClose();
-    } else {
-      setConfirmAction('close');
-    }
+    if (closing) return;
+    setConfirmAction(null);
+    setClosing(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      onHide();
+    }, 220);
   };
+
+  const [resumeProxyDraft, setResumeProxyDraft] = useState(session.proxy_enabled);
+  useEffect(() => {
+    setResumeProxyDraft(session.proxy_enabled);
+  }, [session.id, session.proxy_enabled]);
 
   const handleRelaunchClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (session.status === 'exited') {
       setConfirmAction(null);
-      onResume([]);
+      onResume([], resumeProxyDraft, true);
     } else if (e.shiftKey || confirmAction === 'relaunch') {
       setConfirmAction(null);
       onRelaunch();
@@ -269,7 +290,9 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
   return (
     <div
       onMouseDown={onFocus}
-      className="@container relative flex flex-col h-full w-full min-h-0 min-w-0 rounded-2xl overflow-hidden transition-[border-color,box-shadow] duration-200"
+      className={`@container relative flex flex-col h-full w-full min-h-0 min-w-0 rounded-2xl overflow-hidden transition-[border-color,box-shadow] duration-200 ${
+        closing ? 'hig-pane-closing' : 'hig-pane-enter'
+      }`}
       style={{
         background: 'var(--hig-terminal-bg)',
         backgroundClip: 'padding-box',
@@ -290,12 +313,25 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
       >
         {/* Leading identity */}
         <div className="flex-1 flex items-center gap-1.5 min-w-0 overflow-hidden">
-          <span
-            className="px-1.5 py-[1px] rounded-md text-[10px] sf-mono font-semibold shrink-0"
-            style={{ background: meta.tint, color: meta.hex }}
-          >
-            {meta.short}
-          </span>
+          {session.kind === 'shell' ? (
+            <span
+              className="inline-flex items-center gap-1 px-1.5 py-[2px] rounded-md text-[10px] sf-mono font-semibold shrink-0"
+              style={{ background: meta.tint, color: meta.hex }}
+              title={meta.label}
+            >
+              <AgentIcon kind="shell" size={11} />
+              {sessionBadgeShort(session)}
+            </span>
+          ) : (
+            <span
+              className="inline-flex items-center gap-1 px-1.5 py-[2px] rounded-md text-[10px] sf-mono font-semibold shrink-0"
+              style={{ background: meta.tint, color: meta.hex }}
+              title={meta.label}
+            >
+              <AgentIcon kind={session.kind} size={12} />
+              {meta.short}
+            </span>
+          )}
 
           {showSlotSwitcher && onSwitchSlotSession ? (
             <select
@@ -356,25 +392,6 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
 
         {/* Trailing controls (progressively collapses labels on narrow panes!) */}
         <div className="flex items-center gap-1 shrink-0">
-          {session.status === 'needs_attention' && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                onDismissAttention();
-              }}
-              title="点击忽略此待确认提醒"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium cursor-pointer"
-              style={{
-                background: 'var(--hig-orange-soft)',
-                color: 'var(--hig-orange)',
-                border: '1px solid var(--hig-orange-border)',
-              }}
-            >
-              <Bell className="w-2.5 h-2.5 shrink-0" />
-              <span className="hidden @[430px]:inline">{session.attention_reason || '待确认'}</span>
-            </button>
-          )}
-
           {/* Real-Time State-Aware Proxy / Direct Status Pill + Live Popover */}
           {session.status !== 'exited' && (
             <div ref={proxyMenuRef} className="relative">
@@ -727,7 +744,6 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
                   </div>
 
                   {agentPresets.map((p) => {
-                    const pm = AGENT_META[p.kind];
                     return (
                       <button
                         key={p.id}
@@ -745,12 +761,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
                         style={{ color: 'var(--hig-label-primary)' }}
                       >
                         <span className="flex items-center gap-2 min-w-0">
-                          <span
-                            className="px-1.5 py-[1px] rounded-md text-[9.5px] sf-mono font-semibold shrink-0"
-                            style={{ background: pm.tint, color: pm.hex }}
-                          >
-                            {pm.short}
-                          </span>
+                          <AgentIconTile kind={p.kind} tileSize={20} iconSize={13} />
                           <span className="text-[12px] truncate">{p.label}</span>
                         </span>
                         <span
@@ -845,29 +856,16 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
             </button>
           )}
 
-          {/* Safe Two-Step Close */}
-          {confirmAction === 'close' ? (
-            <button
-              onClick={handleCloseClick}
-              className="px-2 h-6 rounded-full text-[10.5px] font-medium text-white cursor-pointer"
-              style={{ background: 'var(--hig-red)' }}
-            >
-              确认关闭
-            </button>
-          ) : (
-            <button
-              onClick={handleCloseClick}
-              title={
-                session.status === 'exited'
-                  ? '关闭会话'
-                  : '关闭会话（点击两次确认，Shift+点击立即关闭）'
-              }
-              className="hig-icon-btn w-6 h-6 rounded-full flex items-center justify-center cursor-pointer"
-              style={{ color: 'var(--hig-label-secondary)' }}
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
+          {/* Hide Pane Only (keeps Agent alive in background & left Sidebar) */}
+          <button
+            onClick={handleHideClick}
+            title="收起窗口（Agent 保留在左侧并继续后台运行，点击左侧随时重新打开）"
+            aria-label="收起窗口"
+            className="hig-icon-btn w-6 h-6 rounded-full flex items-center justify-center cursor-pointer"
+            style={{ color: 'var(--hig-label-secondary)' }}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
 
@@ -953,25 +951,45 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
       {session.status === 'exited' && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
-          className="hig-overlay-surface hig-animate-bubble absolute left-1/2 -translate-x-1/2 bottom-3 z-20 px-3 py-1.5 rounded-full flex items-center gap-2 max-w-[92%]"
+          className="hig-overlay-surface hig-animate-bubble absolute left-1/2 -translate-x-1/2 bottom-3 z-20 px-3 py-1.5 rounded-full flex items-center gap-2 max-w-[94%]"
         >
           <span
-            className="text-[11px] truncate hidden @[420px]:inline"
+            className="text-[11px] truncate hidden @[440px]:inline"
             style={{ color: 'var(--hig-label-secondary)' }}
           >
-            会话未运行（已保留历史内容 · {session.proxy_enabled ? '带代理' : '直连'}）
+            会话已退出（已保留历史）
           </span>
-          {session.kind === 'claude' ? (
+          <button
+            type="button"
+            onClick={() => setResumeProxyDraft((v) => !v)}
+            title="点击切换本次恢复时的网络代理状态（默认沿用退出前的代理设置）"
+            className="h-6 px-2 rounded-full text-[10.5px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+            style={{
+              background: resumeProxyDraft ? 'var(--hig-green-soft)' : 'var(--hig-glass-pill)',
+              color: resumeProxyDraft ? 'var(--hig-green)' : 'var(--hig-label-secondary)',
+              border: `1px solid ${
+                resumeProxyDraft ? 'var(--hig-green-border)' : 'var(--hig-hairline)'
+              }`,
+            }}
+          >
+            <Globe className="w-2.5 h-2.5 shrink-0" />
+            <span>{resumeProxyDraft ? '带代理' : '直连'}</span>
+          </button>
+          {session.kind === 'claude' ||
+          session.kind === 'codex' ||
+          session.kind === 'agy' ? (
             <>
               <button
-                onClick={() => onResume(['--continue'])}
+                onClick={() => onResume([], resumeProxyDraft, true)}
+                title="调用原生 CLI resume / --continue 续接上次对话，保留当前目录与代理环境"
                 className="hig-primary-btn h-6 px-3 rounded-full text-white text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
               >
                 <History className="w-3 h-3" />
                 续接上次对话
               </button>
               <button
-                onClick={() => onResume([])}
+                onClick={() => onResume([], resumeProxyDraft, false)}
+                title="在当前目录重新开始一个新对话（保留代理与通信桥）"
                 className="hig-capsule h-6 px-2.5 text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
                 style={{ color: 'var(--hig-label-primary)' }}
               >
@@ -981,11 +999,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = React.memo(({
             </>
           ) : (
             <button
-              onClick={() => onResume([])}
+              onClick={() => onResume([], resumeProxyDraft, false)}
               className="hig-primary-btn h-6 px-3 rounded-full text-white text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" />
-              原地恢复运行
+              原地恢复终端
             </button>
           )}
         </div>

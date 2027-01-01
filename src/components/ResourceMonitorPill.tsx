@@ -9,7 +9,8 @@ import {
 import { fleetApi, isTauriRuntime } from '../api';
 import { usePresence } from '../hooks/usePresence';
 import { terminalRegistry } from '../terminalRegistry';
-import { AGENT_META, type ResourceMetrics } from '../types';
+import type { ResourceMetrics } from '../types';
+import { AgentIconTile } from './AgentIcon';
 
 interface ResourceMonitorPillProps {
   sessionCount: number;
@@ -65,7 +66,7 @@ export const ResourceMonitorPill: React.FC<ResourceMonitorPillProps> = React.mem
       return () => window.clearInterval(timer);
     }, [open, sessionCount, fetchMetrics]);
 
-    // Click outside or Escape closes popover cleanly
+    // Click outside, Escape, or focus moving into embedded WebView closes popover cleanly
     useEffect(() => {
       if (!open) return;
       const onOutside = (e: MouseEvent) => {
@@ -76,11 +77,14 @@ export const ResourceMonitorPill: React.FC<ResourceMonitorPillProps> = React.mem
       const onKey = (e: KeyboardEvent) => {
         if (e.key === 'Escape') setOpen(false);
       };
+      const onBlur = () => setOpen(false);
       window.addEventListener('mousedown', onOutside);
       window.addEventListener('keydown', onKey);
+      window.addEventListener('blur', onBlur);
       return () => {
         window.removeEventListener('mousedown', onOutside);
         window.removeEventListener('keydown', onKey);
+        window.removeEventListener('blur', onBlur);
       };
     }, [open]);
 
@@ -155,7 +159,8 @@ export const ResourceMonitorPill: React.FC<ResourceMonitorPillProps> = React.mem
           <div
             data-state={presence.state}
             onMouseDown={(e) => e.stopPropagation()}
-            className="hig-popover absolute right-0 top-10 z-50 w-80 rounded-2xl hig-sheet p-3.5 space-y-3"
+            style={{ transformOrigin: 'top left' }}
+            className="hig-popover absolute left-0 top-10 z-50 w-80 rounded-2xl hig-overlay-surface p-3.5 space-y-3"
           >
             {/* Header */}
             <div className="flex items-center justify-between gap-2">
@@ -295,7 +300,6 @@ export const ResourceMonitorPill: React.FC<ResourceMonitorPillProps> = React.mem
                 </div>
                 <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
                   {metrics.sessions.map((s) => {
-                    const meta = AGENT_META[s.kind];
                     return (
                       <button
                         key={s.session_id}
@@ -306,12 +310,7 @@ export const ResourceMonitorPill: React.FC<ResourceMonitorPillProps> = React.mem
                         className="hig-menu-item w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left cursor-pointer"
                       >
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span
-                            className="px-1.5 py-[1px] rounded text-[9px] sf-mono font-semibold shrink-0"
-                            style={{ background: meta.tint, color: meta.hex }}
-                          >
-                            {meta.short}
-                          </span>
+                          <AgentIconTile kind={s.kind} tileSize={20} iconSize={12} />
                           <span
                             className="text-[11.5px] font-medium truncate sf-mono"
                             style={{ color: 'var(--hig-label-primary)' }}

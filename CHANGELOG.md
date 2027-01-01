@@ -5,6 +5,40 @@ All notable changes to **Agent Fleet** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2027-01-01
+
+### Added
+- **Unified Draggable & 8-Way Resizable Settings Center (`⌘,` / `Ctrl+,`)**: Consolidated general/storage settings, default Windows/macOS shell, developer typography, Agent presets, and proxy configuration into one solid elevated modal with spring-gliding left navigation, free title-bar dragging, 8-direction edge/corner resizing, container-query responsive layout, and persisted geometry.
+- **12 Bundled Offline Developer Coding Fonts**: Embedded `JetBrains Mono`, `Maple Mono`, `Geist Mono`, `Fira Code`, `Cascadia Code`, `IBM Plex Mono`, `Source Code Pro`, `Victor Mono`, `Inconsolata`, `Roboto Mono`, `Ubuntu Mono`, and `Space Mono` directly in the app bundle with crisp CJK fallback (`Microsoft YaHei UI` / `PingFang SC`), a visual live-preview comparison gallery, 1-click instant apply, and automatic `xterm.js` WebGL texture-atlas refresh.
+- **Official Brand Vector Icons**: Added crisp theme-adaptive official SVG marks for **Claude Code** (Anthropic terracotta starburst), **Codex** (OpenAI monochrome knot), and **Antigravity** (Google Blue arch gradient) across Sidebar, TerminalPane, Stage, LaunchModal, SettingsModal, Quota/Memory pills, CommandPalette, and MessageDrawer.
+- **System Tray Resident Mode & Live Telemetry**: Clicking window close (`×`) minimizes to the system tray (Windows) / menu bar & Dock (macOS) while keeping live CLI agents running; tray context menu displays live session count, real-time OS network Rx/Tx throughput, process-tree RSS memory, proxy status, and Agent usage/quota. Upgraded Windows `.ico` to full-bleed 96% fill while preserving macOS `icon.icns`.
+- **Single Shared Multi-Tab Embedded Browser & Agent Visual Overlay**: Streamlined the right-side browser panel into a shared multi-tab persistent browser with smooth 300ms slide animations, Orca-style Shadow-DOM visual cursor/click ripple/element highlight/typing bubble telemetry, and configurable browser data directory with automatic safe storage migration.
+- **Best-Practice 3-Panel Split Dividers**: Added tactile hover/drag resizers between Sidebar, Stage, and Browser with mutual clamping, live pixel feedback, double-click reset, and `localStorage` persistence.
+- **Native Per-CLI Conversation Resume**: Preserves exact proxy status, CWD, env, and communication bridge on resume/relaunch, automatically invoking native continuation flags (`claude --resume/--continue`, `codex resume <id>/--last`, `agy --resume/--continue`) with PowerShell `.cmd` resolution on Windows.
+- **Dual-Dimension Sidebar Sorting with Nested FLIP Animations**: Independent 2-mode (`最后活跃` / `创建倒序`) sorting for both outer workspace folders and inner sessions with parent-compensated GPU FLIP transitions.
+- **Custom Upward Popover Menus in MessageDrawer**: Replaced native `<select>` dropdowns (`From`, `* 广播全部`, `PTY / 收件箱`) with styled Apple-HIG popovers displaying Agent icons, workspace tags, online counts, and delivery descriptions.
+- **Window Hide & Drawer Motion Polish**: Closing a terminal pane hides it cleanly with tuck-left animation without deleting the background session; solid opaque modals over deeply blurred scrims.
+
+### Fixed
+- Fixed Windows WebView2 drag-and-drop across workspace groups by replacing HTML5 DnD with pointer-events drag & hit-testing (`document.elementsFromPoint`).
+- Fixed Windows default shell selection strictly to PowerShell and CMD and ensured newly created shells honor the saved default shell immediately.
+- Fixed TopBar Quota and Memory monitor popovers being clipped by the native right-side browser WebView by anchoring them in the left leading status cluster.
+- Simplified session status display strictly to `运行中` / `已停止` to eliminate false-positive input-confirmation badges.
+- Fixed `xterm.js` terminal theme synchronization on cold start, light/dark toggle, and Vite HMR (`MutationObserver` + WebGL texture atlas refresh + `.xterm-viewport` background override).
+- Fixed Windows fractional-DPI 1px bottom-border clipping on the last selected Sidebar session card.
+
+## [0.2.7] - 2026-12-31
+
+### Added
+- Live Agent quota & token usage monitor (`QuotaMonitorPill`) for Antigravity, Codex, and Claude Code.
+- 8-way perimeter frameless window resize handles and drag permissions.
+- Auto-targeting active/newly-created workspace group for new agents & shells.
+
+## [0.2.6] - 2026-12-31
+
+### Fixed
+- Suppressed flashing Windows console windows (`CREATE_NO_WINDOW`), synchronized native titlebar theme, and tuned default window size.
+
 ## [0.2.4] - 2026-12-31
 
 ### Fixed

@@ -1,19 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Bell,
   Columns2,
   Eye,
   GitBranch,
   Globe,
+  LayoutGrid,
+  PanelLeft,
   Plus,
   Rocket,
   RotateCcw,
   Send,
   Sparkles,
-  X,
+  Trash2,
 } from 'lucide-react';
 import {
   AGENT_META,
+  sessionBadgeShort,
   type AgentKind,
   type AgentPreset,
   type FleetTemplate,
@@ -25,14 +27,16 @@ import {
   type SessionStatus,
 } from '../types';
 import { HigSegmentedControl } from './HigControls';
+import { AgentIcon, AgentIconTile } from './AgentIcon';
 import { TerminalPane } from './TerminalPane';
 
 interface StageProps {
   sessions: SessionInfo[];
   layout: LayoutMode;
+  sidebarOpen: boolean;
   activeSessionId: string | null;
   searchSessionId: string | null;
-  slotIds: string[];
+  visibleSessionIds: string[];
   presets: AgentPreset[];
   fleets: FleetTemplate[];
   proxy: ProxyConfig;
@@ -40,6 +44,9 @@ interface StageProps {
   proxyCheck: ProxyCheckResult | null;
   checkingProxy: boolean;
   onFocusSession: (id: string) => void;
+  onSelectSession: (id: string) => void;
+  onChangeLayout: (mode: LayoutMode) => void;
+  onToggleSidebar: () => void;
   onCloseSearch: () => void;
   onSetSlotSession: (slotIndex: number, sessionId: string) => void;
   onPinToSplit: (id: string) => void;
@@ -57,8 +64,14 @@ interface StageProps {
   onToggleSessionProxy: (session: SessionInfo) => void;
   onRunProxyCheck: () => void;
   onDismissAttention: (sessionId: string) => void;
+  onHidePane: (id: string) => void;
   onCloseSession: (id: string) => void;
-  onResumeSession: (id: string, extraArgs?: string[], useProxy?: boolean) => void;
+  onResumeSession: (
+    id: string,
+    extraArgs?: string[],
+    useProxy?: boolean,
+    continueSession?: boolean
+  ) => void;
   onRelaunchSession: (id: string, useProxy?: boolean) => void;
   onQuickLaunchPreset: (preset: AgentPreset, useProxy: boolean) => void;
   onLaunchFleet: (fleet: FleetTemplate, useProxy: boolean) => void;
@@ -69,29 +82,26 @@ interface StageProps {
   onNotify: (msg: string) => void;
 }
 
-type OverviewFilter = 'all' | 'attention' | 'running' | 'idle' | 'exited';
+type OverviewFilter = 'all' | 'running' | 'stopped';
+
+function isRunningStatus(status: SessionStatus): boolean {
+  return status === 'running' || status === 'starting';
+}
 
 function statusMeta(status: SessionStatus) {
-  switch (status) {
-    case 'running':
-      return { label: '运行中', color: 'var(--hig-blue)', dotClass: 'hig-dot-running' };
-    case 'needs_attention':
-      return { label: '待确认', color: 'var(--hig-orange)', dotClass: 'hig-dot-attention' };
-    case 'idle':
-      return { label: '空闲', color: 'var(--hig-green)', dotClass: '' };
-    case 'starting':
-      return { label: '启动中', color: 'var(--hig-gray)', dotClass: '' };
-    case 'exited':
-      return { label: '已退出', color: 'var(--hig-red)', dotClass: '' };
+  if (isRunningStatus(status)) {
+    return { label: '运行中', color: 'var(--hig-green)', dotClass: 'hig-dot-running' };
   }
+  return { label: '已停止', color: 'var(--hig-gray)', dotClass: '' };
 }
 
 export const Stage: React.FC<StageProps> = ({
   sessions,
   layout,
+  sidebarOpen,
   activeSessionId,
   searchSessionId,
-  slotIds,
+  visibleSessionIds,
   presets,
   fleets,
   proxy,
@@ -99,6 +109,9 @@ export const Stage: React.FC<StageProps> = ({
   proxyCheck,
   checkingProxy,
   onFocusSession,
+  onSelectSession,
+  onChangeLayout,
+  onToggleSidebar,
   onCloseSearch,
   onSetSlotSession,
   onPinToSplit,
@@ -107,6 +120,7 @@ export const Stage: React.FC<StageProps> = ({
   onToggleSessionProxy,
   onRunProxyCheck,
   onDismissAttention,
+  onHidePane,
   onCloseSession,
   onResumeSession,
   onRelaunchSession,
@@ -130,19 +144,15 @@ export const Stage: React.FC<StageProps> = ({
 
   const sortedOverview = useMemo(() => {
     const matches = sessions.filter((s) => {
-      if (overviewFilter === 'attention') {
-        return s.status === 'needs_attention' || s.unread_count > 0;
-      }
-      if (overviewFilter === 'running') return s.status === 'running' || s.status === 'starting';
-      if (overviewFilter === 'idle') return s.status === 'idle';
-      if (overviewFilter === 'exited') return s.status === 'exited';
+      if (overviewFilter === 'running') return isRunningStatus(s.status);
+      if (overviewFilter === 'stopped') return !isRunningStatus(s.status);
       return true;
     });
-    // Float attention sessions to top so critical blockers are immediately visible
+    // Float actively running sessions first
     return [...matches].sort((a, b) => {
-      const aAtt = a.status === 'needs_attention' || a.unread_count > 0 ? 1 : 0;
-      const bAtt = b.status === 'needs_attention' || b.unread_count > 0 ? 1 : 0;
-      return bAtt - aAtt;
+      const aRun = isRunningStatus(a.status) ? 1 : 0;
+      const bRun = isRunningStatus(b.status) ? 1 : 0;
+      return bRun - aRun;
     });
   }, [sessions, overviewFilter]);
 
@@ -268,9 +278,10 @@ export const Stage: React.FC<StageProps> = ({
                         return (
                           <span
                             key={mIdx}
-                            className="px-2 py-0.5 rounded-full text-[11px] sf-mono font-medium"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] sf-mono font-medium"
                             style={{ background: meta.tint, color: meta.hex }}
                           >
+                            <AgentIcon kind={m.kind} size={11} />
                             @{m.name}
                           </span>
                         );
@@ -300,7 +311,6 @@ export const Stage: React.FC<StageProps> = ({
             </h2>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               {presets.map((preset, idx) => {
-                const meta = AGENT_META[preset.kind];
                 const willProxy = resolveWelcomePresetProxy(preset);
                 return (
                   <button
@@ -314,12 +324,12 @@ export const Stage: React.FC<StageProps> = ({
                     className="hig-card hig-animate-card p-3.5 rounded-2xl text-left space-y-1.5 cursor-pointer"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span
-                        className="px-1.5 py-[1px] rounded-md text-[10px] sf-mono font-semibold"
-                        style={{ background: meta.tint, color: meta.hex }}
-                      >
-                        {meta.short}
-                      </span>
+                      <AgentIconTile
+                        kind={preset.kind}
+                        tileSize={28}
+                        iconSize={17}
+                        rounded="rounded-xl"
+                      />
                       <span className="inline-flex items-center gap-1">
                         {willProxy && (
                           <span
@@ -363,9 +373,8 @@ export const Stage: React.FC<StageProps> = ({
 
   // Overview Mode: macOS Mission Control Grid for 7–20+ sessions
   if (layout === 'overview') {
-    const attCount = sessions.filter(
-      (s) => s.status === 'needs_attention' || s.unread_count > 0
-    ).length;
+    const runCount = sessions.filter((s) => isRunningStatus(s.status)).length;
+    const stopCount = sessions.length - runCount;
 
     return (
       <main className="flex-1 min-w-0 rounded-2xl overflow-y-auto p-5 hig-glass">
@@ -386,14 +395,15 @@ export const Stage: React.FC<StageProps> = ({
               options={[
                 { value: 'all', label: '全部' },
                 {
-                  value: 'attention',
-                  label: attCount > 0 ? `待处理 (${attCount})` : '待处理',
-                  activeTint: 'var(--hig-orange-soft)',
-                  activeColor: 'var(--hig-orange)',
+                  value: 'running',
+                  label: runCount > 0 ? `运行中 (${runCount})` : '运行中',
+                  activeTint: 'var(--hig-green-soft)',
+                  activeColor: 'var(--hig-green)',
                 },
-                { value: 'running', label: '运行中' },
-                { value: 'idle', label: '空闲' },
-                { value: 'exited', label: '已退出' },
+                {
+                  value: 'stopped',
+                  label: stopCount > 0 ? `已停止 (${stopCount})` : '已停止',
+                },
               ]}
             />
           </div>
@@ -428,16 +438,9 @@ export const Stage: React.FC<StageProps> = ({
                   onClick={() => onEnterFocus(s.id)}
                   className="hig-card hig-animate-card p-4 rounded-2xl cursor-pointer flex flex-col justify-between gap-3"
                   style={{
-                    background:
-                      s.status === 'needs_attention'
-                        ? 'var(--hig-orange-soft)'
-                        : 'var(--hig-surface)',
+                    background: 'var(--hig-surface)',
                     border: `1px solid ${
-                      s.status === 'needs_attention'
-                        ? 'var(--hig-orange-border)'
-                        : isActive
-                        ? 'var(--hig-blue-border)'
-                        : 'var(--hig-hairline)'
+                      isActive ? 'var(--hig-blue-border)' : 'var(--hig-hairline)'
                     }`,
                     animationDelay: `${Math.min(idx, 8) * 30}ms`,
                   }}
@@ -445,12 +448,22 @@ export const Stage: React.FC<StageProps> = ({
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="px-1.5 py-[1px] rounded-md text-[10px] sf-mono font-semibold shrink-0"
-                          style={{ background: meta.tint, color: meta.hex }}
-                        >
-                          {meta.short}
-                        </span>
+                        {s.kind === 'shell' ? (
+                          <span
+                            className="inline-flex items-center gap-1 px-1.5 py-[2px] rounded-md text-[10px] sf-mono font-semibold shrink-0"
+                            style={{ background: meta.tint, color: meta.hex }}
+                          >
+                            <AgentIcon kind="shell" size={11} />
+                            {sessionBadgeShort(s)}
+                          </span>
+                        ) : (
+                          <AgentIconTile
+                            kind={s.kind}
+                            tileSize={22}
+                            iconSize={14}
+                            rounded="rounded-lg"
+                          />
+                        )}
                         <span
                           className="text-[13.5px] font-semibold truncate sf-mono tracking-[-0.01em]"
                           style={{ color: 'var(--hig-label-primary)' }}
@@ -478,7 +491,7 @@ export const Stage: React.FC<StageProps> = ({
                             className="px-2 py-0.5 rounded-full text-[10px] font-semibold text-white cursor-pointer"
                             style={{ background: 'var(--hig-red)' }}
                           >
-                            确认关闭
+                            确认删除
                           </button>
                         ) : (
                           <button
@@ -490,10 +503,15 @@ export const Stage: React.FC<StageProps> = ({
                                 setConfirmCloseId(s.id);
                               }
                             }}
+                            title={
+                              s.status === 'exited'
+                                ? '删除会话记录'
+                                : '彻底终止并删除会话（点击两次确认，Shift+点击直接删除）'
+                            }
                             className="hig-icon-btn w-6 h-6 rounded-full flex items-center justify-center cursor-pointer"
                             style={{ color: 'var(--hig-label-tertiary)' }}
                           >
-                            <X className="w-3.5 h-3.5" />
+                            <Trash2 className="w-3 h-3" />
                           </button>
                         )}
                       </div>
@@ -548,22 +566,12 @@ export const Stage: React.FC<StageProps> = ({
                       border: '1px solid var(--hig-hairline)',
                     }}
                   >
-                    {s.attention_reason ? (
-                      <span
-                        className="flex items-center gap-1.5 font-medium"
-                        style={{ color: 'var(--hig-orange)' }}
-                      >
-                        <Bell className="w-3.5 h-3.5 shrink-0" />
-                        {s.attention_reason}
-                      </span>
-                    ) : (
-                      <span
-                        className="line-clamp-2 break-all"
-                        style={{ color: 'var(--hig-label-secondary)' }}
-                      >
-                        {s.last_preview || st.label}
-                      </span>
-                    )}
+                    <span
+                      className="line-clamp-2 break-all"
+                      style={{ color: 'var(--hig-label-secondary)' }}
+                    >
+                      {s.last_preview || st.label}
+                    </span>
                   </div>
 
                   {/* Card Footer */}
@@ -635,37 +643,141 @@ export const Stage: React.FC<StageProps> = ({
 
   // Focus / Split2 / Grid4 Live Terminal Stage
   const sessionById = new Map(sessions.map((s) => [s.id, s]));
-  const desiredCount = layout === 'focus' ? 1 : layout === 'split2' ? 2 : 4;
-
   const visibleSessions: SessionInfo[] = [];
-  if (layout === 'focus') {
-    const active =
-      (activeSessionId ? sessionById.get(activeSessionId) : undefined) ?? sessions[0];
-    if (active) visibleSessions.push(active);
-  } else {
-    for (const id of slotIds) {
-      const s = sessionById.get(id);
-      if (s && !visibleSessions.some((x) => x.id === s.id)) {
-        visibleSessions.push(s);
-      }
-      if (visibleSessions.length >= desiredCount) break;
-    }
-    for (const s of sessions) {
-      if (visibleSessions.length >= desiredCount) break;
-      if (!visibleSessions.some((x) => x.id === s.id)) {
-        visibleSessions.push(s);
-      }
+  for (const id of visibleSessionIds) {
+    const s = sessionById.get(id);
+    if (s && !visibleSessions.some((x) => x.id === s.id)) {
+      visibleSessions.push(s);
     }
   }
 
+  // Empty Stage Canvas when all right-side panes have been hidden while sessions remain in Sidebar
+  if (visibleSessions.length === 0) {
+    const runningBg = sessions.filter((s) => isRunningStatus(s.status)).length;
+    const orderedSessions = [...sessions].sort((a, b) => {
+      const aRun = isRunningStatus(a.status) ? 1 : 0;
+      const bRun = isRunningStatus(b.status) ? 1 : 0;
+      return bRun - aRun;
+    });
+
+    return (
+      <main className="hig-animate-card flex-1 min-w-0 rounded-2xl overflow-y-auto px-8 py-10 flex flex-col justify-center hig-glass">
+        <div className="max-w-xl mx-auto w-full text-center space-y-6">
+          <div className="space-y-2.5">
+            <div
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11.5px] font-medium tabular"
+              style={{
+                background: runningBg > 0 ? 'var(--hig-green-soft)' : 'var(--hig-blue-soft)',
+                color: runningBg > 0 ? 'var(--hig-green)' : 'var(--hig-blue)',
+              }}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${runningBg > 0 ? 'hig-dot-running' : ''}`}
+                style={{
+                  background: runningBg > 0 ? 'var(--hig-green)' : 'var(--hig-gray)',
+                }}
+              />
+              {sessions.length} 个会话保存在左侧
+              {runningBg > 0 ? ` · ${runningBg} 运行中` : ' · 全部已停止'}
+            </div>
+
+            <h2
+              className="text-[22px] font-semibold tracking-[-0.022em]"
+              style={{ color: 'var(--hig-label-primary)' }}
+            >
+              当前未打开 Agent 窗口
+            </h2>
+            <p
+              className="text-[13px] leading-relaxed"
+              style={{ color: 'var(--hig-label-secondary)' }}
+            >
+              收起右侧窗口不会终止或删除会话，你的 Agent 仍在后台保持状态并保留终端历史。点击左侧列表或下方会话即可随时重新打开。
+            </p>
+          </div>
+
+          {/* Quick-reopen background session chips */}
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {orderedSessions.slice(0, 12).map((s) => {
+              const meta = AGENT_META[s.kind];
+              const st = statusMeta(s.status);
+              return (
+                <button
+                  key={s.id}
+                  onClick={() => onSelectSession(s.id)}
+                  title={`重新打开 @${s.name}（${s.workspace} · ${st.label}）`}
+                  className="hig-capsule h-8 px-3 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-all hover:brightness-110 active:scale-[0.97]"
+                  style={{
+                    color: 'var(--hig-label-primary)',
+                    borderColor: 'var(--hig-hairline)',
+                    background: 'var(--hig-surface)',
+                  }}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${st.dotClass}`}
+                    style={{ background: st.color }}
+                  />
+                  {s.kind === 'shell' ? (
+                    <span
+                      className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded text-[9.5px] sf-mono font-semibold shrink-0"
+                      style={{ background: meta.tint, color: meta.hex }}
+                    >
+                      <AgentIcon kind="shell" size={10} />
+                      {sessionBadgeShort(s)}
+                    </span>
+                  ) : (
+                    <AgentIcon kind={s.kind} size={13} />
+                  )}
+                  <span className="sf-mono truncate max-w-[140px]">@{s.name}</span>
+                  {s.unread_count > 0 && (
+                    <span
+                      className="px-1.5 py-0 rounded-full text-[9.5px] font-semibold text-white tabular"
+                      style={{ background: 'var(--hig-blue)' }}
+                    >
+                      {s.unread_count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Utility actions */}
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            {!sidebarOpen && (
+              <button
+                onClick={onToggleSidebar}
+                className="hig-capsule h-8 px-3.5 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                style={{ color: 'var(--hig-blue)', borderColor: 'var(--hig-blue-border)' }}
+              >
+                <PanelLeft className="w-3.5 h-3.5" />
+                展开左侧会话栏
+              </button>
+            )}
+            <button
+              onClick={() => onChangeLayout('overview')}
+              className="hig-capsule h-8 px-3.5 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              style={{ color: 'var(--hig-label-primary)' }}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              全局总览
+            </button>
+            <button
+              onClick={() => onOpenLauncher('single')}
+              className="hig-primary-btn h-8 px-4 rounded-full text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              新建会话
+            </button>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   const gridClass =
-    layout === 'focus'
+    layout === 'focus' || visibleSessions.length <= 1
       ? 'grid-cols-1 grid-rows-1'
-      : layout === 'split2'
-      ? visibleSessions.length === 1
-        ? 'grid-cols-1 grid-rows-1'
-        : 'grid-cols-2 grid-rows-1'
-      : visibleSessions.length <= 2
+      : layout === 'split2' || visibleSessions.length === 2
       ? 'grid-cols-2 grid-rows-1'
       : 'grid-cols-2 grid-rows-2';
 
@@ -694,9 +806,9 @@ export const Stage: React.FC<StageProps> = ({
             onRunProxyCheck={onRunProxyCheck}
             onOpenProxySettings={() => onOpenLauncher('proxy')}
             onDismissAttention={() => onDismissAttention(session.id)}
-            onClose={() => onCloseSession(session.id)}
-            onResume={(extraArgs, useProxy) =>
-              onResumeSession(session.id, extraArgs, useProxy)
+            onHide={() => onHidePane(session.id)}
+            onResume={(extraArgs, useProxy, continueSession) =>
+              onResumeSession(session.id, extraArgs, useProxy, continueSession)
             }
             onRelaunch={(useProxy) => onRelaunchSession(session.id, useProxy)}
             onOpenQuickSend={onOpenQuickSend}

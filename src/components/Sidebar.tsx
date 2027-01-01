@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignJustify,
-  Bell,
+  ArrowUpDown,
   Check,
   ChevronRight,
   Columns2,
@@ -18,16 +18,75 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { usePresence } from '../hooks/usePresence';
+import { AgentIcon, AgentIconTile } from './AgentIcon';
 import {
   AGENT_META,
+  sessionBadgeShort,
   type AgentPreset,
   type ProxyConfig,
   type SessionInfo,
   type SessionStatus,
 } from '../types';
 
+type SortMode = 'activity' | 'created_desc';
+
+const SORT_OPTIONS: Array<{
+  id: SortMode;
+  label: string;
+}> = [
+  { id: 'activity', label: '最后活跃' },
+  { id: 'created_desc', label: '创建倒序' },
+];
+
+function readSavedSortMode(key: string, fallback: SortMode, legacyKey?: string): SortMode {
+  const saved = window.localStorage.getItem(key);
+  if (saved === 'activity' || saved === 'created_desc') return saved;
+  if (legacyKey) {
+    const legacy = window.localStorage.getItem(legacyKey);
+    if (legacy === 'activity' || legacy === 'created_desc') return legacy;
+  }
+  return fallback;
+}
+
+function readSavedGroupCreatedAt(): Record<string, number> {
+  try {
+    const raw = window.localStorage.getItem('agent-fleet-group-created-at');
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function sortModeLabel(mode: SortMode): string {
+  return mode === 'created_desc' ? '创建倒序' : '最后活跃';
+}
+
+function compareSessions(a: SessionInfo, b: SessionInfo, mode: SortMode): number {
+  if (mode === 'created_desc') {
+    const diff = b.created_at - a.created_at;
+    return diff !== 0 ? diff : a.id.localeCompare(b.id);
+  }
+  const aAct = a.last_activity_at || a.created_at;
+  const bAct = b.last_activity_at || b.created_at;
+  if (bAct !== aAct) return bAct - aAct;
+  const createdDiff = b.created_at - a.created_at;
+  return createdDiff !== 0 ? createdDiff : a.id.localeCompare(b.id);
+}
+
 interface SidebarProps {
   open: boolean;
+  width: number;
+  resizing: boolean;
   sessions: SessionInfo[];
   groups: string[];
   activeGroup: string;
@@ -56,34 +115,16 @@ interface SidebarProps {
   onRefocusTerminal: () => void;
 }
 
+function isRunningStatus(status: SessionStatus): boolean {
+  return status === 'running' || status === 'starting';
+}
+
 function statusColor(status: SessionStatus): string {
-  switch (status) {
-    case 'running':
-      return 'var(--hig-blue)';
-    case 'needs_attention':
-      return 'var(--hig-orange)';
-    case 'idle':
-      return 'var(--hig-green)';
-    case 'starting':
-      return 'var(--hig-gray)';
-    case 'exited':
-      return 'var(--hig-red)';
-  }
+  return isRunningStatus(status) ? 'var(--hig-green)' : 'var(--hig-gray)';
 }
 
 function statusLabel(status: SessionStatus): string {
-  switch (status) {
-    case 'running':
-      return '运行中';
-    case 'needs_attention':
-      return '待确认';
-    case 'idle':
-      return '空闲';
-    case 'starting':
-      return '启动中';
-    case 'exited':
-      return '已退出';
-  }
+  return isRunningStatus(status) ? '运行中' : '已停止';
 }
 
 function basename(p: string) {
@@ -94,6 +135,8 @@ function basename(p: string) {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   open,
+  width,
+  resizing,
   sessions,
   groups,
   activeGroup,
@@ -110,7 +153,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onResumeAllExited,
   onRelaunchSession,
   onRenameSession,
-  onDismissAttention,
   onCreateGroup,
   onRenameGroup,
   onDeleteGroup,
@@ -121,11 +163,97 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [filter, setFilter] = useState('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [compact, setCompact] = useState(false);
+  const [groupSortMode, setGroupSortMode] = useState<SortMode>(() =>
+    readSavedSortMode('agent-fleet-sidebar-group-sort', 'activity')
+  );
+  const [sessionSortMode, setSessionSortMode] = useState<SortMode>(() =>
+    readSavedSortMode('agent-fleet-sidebar-session-sort', 'activity', 'agent-fleet-sidebar-sort')
+  );
+  const [groupCreatedAt, setGroupCreatedAt] = useState<Record<string, number>>(
+    readSavedGroupCreatedAt
+  );
+  const groupCreatedSeededRef = useRef(false);
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const sortMenuPresence = usePresence(sortMenuOpen, 150);
+  const sortMenuRef = useRef<HTMLDivElement | null>(null);
   const [proxyMode, setProxyMode] = useState<'preset' | 'proxy' | 'direct'>('preset');
   const resolvePresetProxy = (p: AgentPreset) =>
     proxyMode === 'proxy' ? true : proxyMode === 'direct' ? false : Boolean(p.use_proxy);
   const cycleProxyMode = () =>
     setProxyMode((m) => (m === 'preset' ? 'proxy' : m === 'proxy' ? 'direct' : 'preset'));
+
+  useEffect(() => {
+    window.localStorage.setItem('agent-fleet-sidebar-group-sort', groupSortMode);
+  }, [groupSortMode]);
+
+  useEffect(() => {
+    window.localStorage.setItem('agent-fleet-sidebar-session-sort', sessionSortMode);
+  }, [sessionSortMode]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'agent-fleet-group-created-at',
+        JSON.stringify(groupCreatedAt)
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [groupCreatedAt]);
+
+  useEffect(() => {
+    if (!sortMenuOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
+        setSortMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSortMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onOutside);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onOutside);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [sortMenuOpen]);
+
+  // Nested FLIP smooth reorder animation refs (both outer folders & inner sessions)
+  const groupElMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const prevGroupTopMapRef = useRef<Map<string, number>>(new Map());
+  const groupFlipTimersRef = useRef<Map<string, number>>(new Map());
+  const rowElMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const rowGroupMapRef = useRef<Map<string, string>>(new Map());
+  const prevTopMapRef = useRef<Map<string, number>>(new Map());
+  const flipCleanupTimersRef = useRef<Map<string, number>>(new Map());
+
+  const registerGroupRef = useCallback((ws: string, el: HTMLDivElement | null) => {
+    if (el) {
+      groupElMapRef.current.set(ws, el);
+    } else {
+      groupElMapRef.current.delete(ws);
+    }
+  }, []);
+
+  const registerRowRef = useCallback((id: string, ws: string, el: HTMLDivElement | null) => {
+    if (el) {
+      rowElMapRef.current.set(id, el);
+      rowGroupMapRef.current.set(id, ws);
+    } else {
+      rowElMapRef.current.delete(id);
+      rowGroupMapRef.current.delete(id);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      groupFlipTimersRef.current.forEach((t) => window.clearTimeout(t));
+      groupFlipTimersRef.current.clear();
+      flipCleanupTimersRef.current.forEach((t) => window.clearTimeout(t));
+      flipCleanupTimersRef.current.clear();
+    };
+  }, []);
 
   // Session inline editing
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -147,9 +275,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const newGroupRef = useRef<HTMLDivElement | null>(null);
   const newGroupBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  // Drag & Drop session -> group
+  // Pointer-based Drag & Drop session -> group (immune to WebView2/Tauri native dragDropEnabled interception)
   const [draggingSessionId, setDraggingSessionId] = useState<string | null>(null);
   const [dragOverGroup, setDragOverGroup] = useState<string | null>(null);
+  const [dragPointer, setDragPointer] = useState<{ x: number; y: number } | null>(null);
+  const dragRef = useRef<{
+    sessionId: string;
+    startX: number;
+    startY: number;
+    active: boolean;
+    targetGroup: string | null;
+  } | null>(null);
+  const suppressNextClickRef = useRef<number>(0);
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const onRenameSessionRef = useRef(onRenameSession);
+  onRenameSessionRef.current = onRenameSession;
 
   useEffect(() => {
     if (!confirmCloseId) return;
@@ -208,11 +349,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   }, [sessions, filter]);
 
-  const attentionList = useMemo(
-    () => filtered.filter((s) => s.status === 'needs_attention' || s.unread_count > 0),
-    [filtered]
-  );
-
   const exitedCount = useMemo(
     () => sessions.filter((s) => s.status === 'exited').length,
     [sessions]
@@ -232,9 +368,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return ordered;
   }, [groups, sessions]);
 
+  // Seed & maintain persisted group creation timestamps for accurate folder sorting
+  useEffect(() => {
+    setGroupCreatedAt((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      const now = Date.now();
+      const seeded = groupCreatedSeededRef.current;
+
+      allGroupNames.forEach((ws, idx) => {
+        if (next[ws] !== undefined) return;
+        changed = true;
+        if (ws === 'Default') {
+          next[ws] = 0;
+          return;
+        }
+        if (seeded) {
+          next[ws] = now + idx;
+          return;
+        }
+        const wsSessions = sessions.filter((s) => (s.workspace || 'Default') === ws);
+        if (wsSessions.length > 0) {
+          next[ws] = Math.min(...wsSessions.map((s) => s.created_at));
+        } else {
+          next[ws] = now - (allGroupNames.length - idx) * 1000;
+        }
+      });
+
+      groupCreatedSeededRef.current = true;
+      return changed ? next : prev;
+    });
+  }, [allGroupNames, sessions]);
+
   const grouped = useMemo(() => {
     const q = filter.trim().toLowerCase();
     const map = new Map<string, SessionInfo[]>();
+    const groupIndex = new Map<string, number>();
+    allGroupNames.forEach((g, idx) => groupIndex.set(g, idx));
+
     for (const g of allGroupNames) {
       if (!q || g.toLowerCase().includes(q)) {
         map.set(g, []);
@@ -246,8 +417,191 @@ export const Sidebar: React.FC<SidebarProps> = ({
       arr.push(s);
       map.set(ws, arr);
     }
-    return Array.from(map.entries());
-  }, [allGroupNames, filtered, filter]);
+    for (const arr of map.values()) {
+      arr.sort((a, b) => compareSessions(a, b, sessionSortMode));
+    }
+
+    const fullGroupActivity = new Map<string, number>();
+    for (const s of sessions) {
+      const ws = s.workspace || 'Default';
+      const act = s.last_activity_at || s.created_at;
+      const cur = fullGroupActivity.get(ws) ?? -1;
+      if (act > cur) fullGroupActivity.set(ws, act);
+    }
+
+    const getGroupCreated = (ws: string): number => {
+      const recorded = groupCreatedAt[ws];
+      if (recorded !== undefined) return recorded;
+      return ws === 'Default' ? 0 : (groupIndex.get(ws) ?? 0);
+    };
+
+    const getGroupActivity = (ws: string, items: SessionInfo[]): number => {
+      if (items.length > 0) {
+        let maxAct = -1;
+        for (const s of items) {
+          const act = s.last_activity_at || s.created_at;
+          if (act > maxAct) maxAct = act;
+        }
+        return maxAct;
+      }
+      const fallback = fullGroupActivity.get(ws);
+      return fallback !== undefined ? fallback : getGroupCreated(ws);
+    };
+
+    const entries = Array.from(map.entries());
+    entries.sort(([wsA, itemsA], [wsB, itemsB]) => {
+      if (groupSortMode === 'created_desc') {
+        const diff = getGroupCreated(wsB) - getGroupCreated(wsA);
+        if (diff !== 0) return diff;
+        const idxDiff = (groupIndex.get(wsB) ?? 0) - (groupIndex.get(wsA) ?? 0);
+        return idxDiff !== 0 ? idxDiff : wsA.localeCompare(wsB);
+      }
+      const actDiff = getGroupActivity(wsB, itemsB) - getGroupActivity(wsA, itemsA);
+      if (actDiff !== 0) return actDiff;
+      const createdDiff = getGroupCreated(wsB) - getGroupCreated(wsA);
+      if (createdDiff !== 0) return createdDiff;
+      const idxDiff = (groupIndex.get(wsB) ?? 0) - (groupIndex.get(wsA) ?? 0);
+      return idxDiff !== 0 ? idxDiff : wsA.localeCompare(wsB);
+    });
+
+    return entries;
+  }, [allGroupNames, filtered, filter, sessions, groupCreatedAt, groupSortMode, sessionSortMode]);
+
+  const orderSignature = useMemo(
+    () =>
+      grouped
+        .map(([ws, items]) => `${ws}:${items.map((s) => s.id).join(',')}`)
+        .join('|'),
+    [grouped]
+  );
+
+  // Silky nested GPU FLIP animation whenever folders or sessions reorder
+  useLayoutEffect(() => {
+    if (!open) return;
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    const currentGroupTops = new Map<string, number>();
+    const currentTops = new Map<string, number>();
+    const pendingGroupMoves: Array<{ ws: string; el: HTMLDivElement; deltaY: number }> = [];
+    const pendingMoves: Array<{ id: string; el: HTMLDivElement; deltaY: number }> = [];
+    const appliedGroupDeltas = new Map<string, number>();
+
+    // 1) Clear any mid-flight transforms so we measure exact destination layout rects
+    groupElMapRef.current.forEach((el) => {
+      el.style.transition = 'none';
+      el.style.transform = '';
+      el.style.zIndex = '';
+    });
+    rowElMapRef.current.forEach((el) => {
+      el.style.transition = 'none';
+      el.style.transform = '';
+      el.style.zIndex = '';
+    });
+
+    // 2) Measure all target positions in one batch
+    groupElMapRef.current.forEach((el, ws) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.height > 0) {
+        currentGroupTops.set(ws, rect.top);
+      }
+    });
+    rowElMapRef.current.forEach((el, id) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.height > 0) {
+        currentTops.set(id, rect.top);
+      }
+    });
+
+    // 3) Compute deltas (subtract parent folder's delta from child rows to avoid double-offset)
+    if (!prefersReduced && !draggingSessionId) {
+      if (prevGroupTopMapRef.current.size > 0) {
+        currentGroupTops.forEach((newTop, ws) => {
+          const prevTop = prevGroupTopMapRef.current.get(ws);
+          if (prevTop === undefined) return;
+          const deltaY = prevTop - newTop;
+          if (Math.abs(deltaY) > 0.5 && Math.abs(deltaY) < 900) {
+            const el = groupElMapRef.current.get(ws);
+            if (el) {
+              pendingGroupMoves.push({ ws, el, deltaY });
+              appliedGroupDeltas.set(ws, deltaY);
+            }
+          }
+        });
+      }
+
+      if (prevTopMapRef.current.size > 0) {
+        currentTops.forEach((newTop, id) => {
+          const prevTop = prevTopMapRef.current.get(id);
+          if (prevTop === undefined) return;
+          const ws = rowGroupMapRef.current.get(id);
+          const parentDeltaY = ws ? appliedGroupDeltas.get(ws) ?? 0 : 0;
+          const deltaY = prevTop - newTop - parentDeltaY;
+          if (Math.abs(deltaY) > 0.5 && Math.abs(deltaY) < 700) {
+            const el = rowElMapRef.current.get(id);
+            if (el) pendingMoves.push({ id, el, deltaY });
+          }
+        });
+      }
+    }
+
+    prevGroupTopMapRef.current = currentGroupTops;
+    prevTopMapRef.current = currentTops;
+
+    if (pendingGroupMoves.length === 0 && pendingMoves.length === 0) return;
+
+    // 4) Invert immediately to previous visual positions
+    for (const gm of pendingGroupMoves) {
+      const prevTimer = groupFlipTimersRef.current.get(gm.ws);
+      if (prevTimer) window.clearTimeout(prevTimer);
+      gm.el.style.willChange = 'transform';
+      gm.el.style.transition = 'none';
+      gm.el.style.transform = `translate3d(0, ${gm.deltaY}px, 0)`;
+      if (gm.deltaY > 0) gm.el.style.zIndex = '2';
+    }
+    for (const m of pendingMoves) {
+      const prevTimer = flipCleanupTimersRef.current.get(m.id);
+      if (prevTimer) window.clearTimeout(prevTimer);
+      m.el.style.willChange = 'transform';
+      m.el.style.transition = 'none';
+      m.el.style.transform = `translate3d(0, ${m.deltaY}px, 0)`;
+      if (m.deltaY > 0) m.el.style.zIndex = '2';
+    }
+
+    // Force single layout flush before playing transition
+    void document.body.offsetHeight;
+
+    // 5) Play smooth spring glide to destination
+    for (const gm of pendingGroupMoves) {
+      gm.el.style.transition = 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1)';
+      gm.el.style.transform = 'translate3d(0, 0, 0)';
+      const t = window.setTimeout(() => {
+        if (groupElMapRef.current.get(gm.ws) === gm.el) {
+          gm.el.style.transition = '';
+          gm.el.style.transform = '';
+          gm.el.style.willChange = '';
+          gm.el.style.zIndex = '';
+        }
+        groupFlipTimersRef.current.delete(gm.ws);
+      }, 360);
+      groupFlipTimersRef.current.set(gm.ws, t);
+    }
+    for (const m of pendingMoves) {
+      m.el.style.transition = 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1)';
+      m.el.style.transform = 'translate3d(0, 0, 0)';
+      const t = window.setTimeout(() => {
+        if (rowElMapRef.current.get(m.id) === m.el) {
+          m.el.style.transition = '';
+          m.el.style.transform = '';
+          m.el.style.willChange = '';
+          m.el.style.zIndex = '';
+        }
+        flipCleanupTimersRef.current.delete(m.id);
+      }, 360);
+      flipCleanupTimersRef.current.set(m.id, t);
+    }
+  }, [orderSignature, open, draggingSessionId]);
 
   const indexMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -285,9 +639,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
     onRefocusTerminal();
   };
 
+  const migrateGroupTimestamp = useCallback((oldName: string, newName: string) => {
+    setGroupCreatedAt((prev) => {
+      const next = { ...prev };
+      const existing = next[oldName];
+      delete next[oldName];
+      if (next[newName] === undefined) {
+        next[newName] = existing ?? Date.now();
+      }
+      return next;
+    });
+  }, []);
+
   const commitNewGroup = () => {
     const trimmed = newGroupName.trim();
     if (trimmed) {
+      setGroupCreatedAt((prev) =>
+        prev[trimmed] !== undefined ? prev : { ...prev, [trimmed]: Date.now() }
+      );
       onCreateGroup(trimmed);
     }
     setNewGroupName('');
@@ -297,7 +666,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const commitRenameGroup = () => {
     if (editingGroup && editGroupName.trim() && editGroupName.trim() !== editingGroup) {
-      onRenameGroup(editingGroup, editGroupName.trim());
+      const trimmed = editGroupName.trim();
+      migrateGroupTimestamp(editingGroup, trimmed);
+      onRenameGroup(editingGroup, trimmed);
     }
     setEditingGroup(null);
     setEditGroupName('');
@@ -332,6 +703,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       if (editGroupRef.current && !editGroupRef.current.contains(e.target as Node)) {
         const trimmed = editDraftRef.current.editGroupName.trim();
         if (trimmed && trimmed !== editingGroup) {
+          migrateGroupTimestamp(editingGroup, trimmed);
           onRenameGroup(editingGroup, trimmed);
         }
         setEditingGroup(null);
@@ -340,7 +712,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
     window.addEventListener('mousedown', onOutside, true);
     return () => window.removeEventListener('mousedown', onOutside, true);
-  }, [editingGroup, onRenameGroup]);
+  }, [editingGroup, onRenameGroup, migrateGroupTimestamp]);
 
   // Click anywhere outside new group box -> collapse cleanly
   useEffect(() => {
@@ -370,17 +742,90 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
-  const handleDropToGroup = (targetGroup: string, e: React.DragEvent) => {
-    e.preventDefault();
-    const sid = e.dataTransfer.getData('text/agent-fleet-session') || draggingSessionId;
-    setDragOverGroup(null);
-    setDraggingSessionId(null);
-    if (!sid) return;
-    const session = sessions.find((s) => s.id === sid);
-    if (session && session.workspace !== targetGroup) {
-      onRenameSession(sid, { workspace: targetGroup });
-      setCollapsed((prev) => ({ ...prev, [targetGroup]: false }));
-    }
+  const startPointerDrag = (s: SessionInfo, e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, select, textarea, a')) return;
+
+    dragRef.current = {
+      sessionId: s.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      active: false,
+      targetGroup: null,
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onEnd, true);
+      window.removeEventListener('pointercancel', onEnd, true);
+      window.removeEventListener('keydown', onKey, true);
+      document.body.style.cursor = '';
+      dragRef.current = null;
+      setDraggingSessionId(null);
+      setDragOverGroup(null);
+      setDragPointer(null);
+    };
+
+    const onKey = (ke: KeyboardEvent) => {
+      if (ke.key === 'Escape') {
+        cleanup();
+      }
+    };
+
+    const onMove = (me: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d) return;
+      if (!d.active) {
+        const dist = Math.hypot(me.clientX - d.startX, me.clientY - d.startY);
+        if (dist < 5) return;
+        d.active = true;
+        document.body.style.cursor = 'grabbing';
+        setDraggingSessionId(d.sessionId);
+      }
+      setDragPointer({ x: me.clientX, y: me.clientY });
+
+      const hitEls = document.elementsFromPoint(me.clientX, me.clientY);
+      let hitGroup: string | null = null;
+      for (const el of hitEls) {
+        const groupEl = (el as HTMLElement).closest?.('[data-group-drop]');
+        const g = groupEl?.getAttribute('data-group-drop');
+        if (g) {
+          hitGroup = g;
+          break;
+        }
+      }
+      d.targetGroup = hitGroup;
+      setDragOverGroup((prev) => (prev === hitGroup ? prev : hitGroup));
+    };
+
+    const onEnd = (ue: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d) {
+        cleanup();
+        return;
+      }
+      const wasActive = d.active;
+      const sid = d.sessionId;
+      const targetGroup = d.targetGroup;
+      cleanup();
+
+      if (wasActive) {
+        suppressNextClickRef.current = Date.now() + 250;
+        if (ue.type === 'pointerup' && targetGroup) {
+          const session = sessionsRef.current.find((item) => item.id === sid);
+          if (session && session.workspace !== targetGroup) {
+            onRenameSessionRef.current(sid, { workspace: targetGroup });
+            setCollapsed((prev) => ({ ...prev, [targetGroup]: false }));
+          }
+        }
+      }
+    };
+
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onEnd, true);
+    window.addEventListener('pointercancel', onEnd, true);
+    window.addEventListener('keydown', onKey, true);
   };
 
   const renderRow = (s: SessionInfo) => {
@@ -450,45 +895,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
       );
     }
 
-    const dotAnim =
-      s.status === 'running'
-        ? 'hig-dot-running'
-        : s.status === 'needs_attention'
-        ? 'hig-dot-attention'
-        : '';
+    const running = isRunningStatus(s.status);
+    const dotAnim = running ? 'hig-dot-running' : '';
 
     return (
       <div
         key={s.id}
-        draggable
-        onDragStart={(e) => {
-          setDraggingSessionId(s.id);
-          e.dataTransfer.setData('text/agent-fleet-session', s.id);
-          e.dataTransfer.effectAllowed = 'move';
-        }}
-        onDragEnd={() => {
-          setDraggingSessionId(null);
-          setDragOverGroup(null);
-        }}
-        onClick={() => onSelectSession(s.id)}
-        onDoubleClick={(e) => startEdit(s, e)}
-        title="单击切换会话，双击重命名"
-        className={`hig-sidebar-row group relative px-2.5 rounded-xl cursor-pointer ${
-          compact ? 'py-1.5' : 'py-2'
-        } ${isDragging ? 'opacity-45' : ''}`}
-        style={{
+        ref={(el) => registerRowRef(s.id, s.workspace || 'Default', el)}
+        className="relative"
+      >
+        <div
+          onPointerDown={(e) => startPointerDrag(s, e)}
+          onClick={() => {
+            if (Date.now() < suppressNextClickRef.current) return;
+            onSelectSession(s.id);
+          }}
+          onDoubleClick={(e) => startEdit(s, e)}
+          title="单击打开或切换窗口，按住拖拽可移至其他分组，双击重命名"
+          className={`hig-sidebar-row group relative px-2.5 rounded-xl cursor-pointer touch-none ${
+            compact ? 'py-1.5' : 'py-2'
+          } ${isDragging ? 'opacity-45' : ''}`}
+          style={{
           background: isActive
             ? 'var(--hig-blue-soft)'
-            : s.status === 'needs_attention'
-            ? 'var(--hig-orange-soft)'
             : slotNum
             ? 'var(--hig-row-hover)'
             : undefined,
           border: `1px solid ${
             isActive
               ? 'var(--hig-blue-border)'
-              : s.status === 'needs_attention'
-              ? 'var(--hig-orange-border)'
               : slotNum
               ? 'var(--hig-hairline)'
               : 'transparent'
@@ -506,12 +941,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
               style={{ background: statusColor(s.status) }}
               title={statusLabel(s.status)}
             />
-            <span
-              className="px-1.5 py-[1px] rounded-md text-[9.5px] sf-mono font-semibold shrink-0"
-              style={{ background: meta.tint, color: meta.hex }}
-            >
-              {meta.short}
-            </span>
+            {s.kind === 'shell' ? (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded-md text-[9.5px] sf-mono font-semibold shrink-0"
+                style={{ background: meta.tint, color: meta.hex }}
+                title={meta.label}
+              >
+                <AgentIcon kind="shell" size={10} />
+                {sessionBadgeShort(s)}
+              </span>
+            ) : (
+              <AgentIconTile
+                kind={s.kind}
+                tileSize={19}
+                iconSize={13}
+                title={meta.label}
+              />
+            )}
             <span
               className="text-[12.5px] font-medium truncate tracking-[-0.01em]"
               style={{ color: 'var(--hig-label-primary)' }}
@@ -523,6 +969,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {/* Trailing badges (fade out on hover without shifting layout) */}
           {!confirmingClose && (
             <div className="flex items-center gap-1 shrink-0 transition-opacity duration-150 group-hover:opacity-0 group-hover:pointer-events-none">
+              <span
+                className="px-1.5 py-0 rounded-full text-[9.5px] font-medium"
+                style={{
+                  background: running ? 'var(--hig-green-soft)' : 'var(--hig-glass-pill)',
+                  color: running ? 'var(--hig-green)' : 'var(--hig-label-tertiary)',
+                }}
+              >
+                {statusLabel(s.status)}
+              </span>
               {slotNum && (
                 <span
                   className="px-1 py-0 rounded text-[9px] sf-mono font-semibold"
@@ -561,7 +1016,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className="px-2 py-0.5 rounded-full text-[10px] font-semibold text-white shrink-0 cursor-pointer"
               style={{ background: 'var(--hig-red)' }}
             >
-              确认关闭
+              确认删除
             </button>
           ) : (
             <div
@@ -569,8 +1024,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               style={{
                 background: isActive
                   ? 'var(--hig-blue-soft)'
-                  : s.status === 'needs_attention'
-                  ? 'var(--hig-orange-soft)'
                   : 'var(--hig-surface-elevated)',
               }}
             >
@@ -610,13 +1063,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onClick={(e) => handleCloseClick(s, e)}
                 title={
                   s.status === 'exited'
-                    ? '关闭会话'
-                    : '关闭会话（点击两次确认，Shift+点击直接关闭）'
+                    ? '删除会话记录'
+                    : '彻底终止并删除会话（点击两次确认，Shift+点击直接删除）'
                 }
                 className="hig-icon-btn w-5 h-5 rounded-md flex items-center justify-center cursor-pointer"
                 style={{ color: 'var(--hig-label-secondary)' }}
               >
-                <X className="w-3 h-3" />
+                <Trash2 className="w-3 h-3" />
               </button>
             </div>
           )}
@@ -648,35 +1101,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
 
-        {s.attention_reason ? (
-          <div
-            className="mt-1 pl-4 text-[11px] font-medium flex items-center justify-between gap-1"
-            style={{ color: 'var(--hig-orange)' }}
-          >
-            <span className="flex items-center gap-1 truncate">
-              <Bell className="w-3 h-3 shrink-0" />
-              <span className="truncate">{s.attention_reason}</span>
-            </span>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                onDismissAttention(s.id);
-              }}
-              title="忽略此提醒"
-              className="hig-icon-btn px-1 py-0 rounded text-[10px] shrink-0 cursor-pointer"
-              style={{ color: 'var(--hig-orange)' }}
-            >
-              <Check className="w-3 h-3" />
-            </button>
-          </div>
-        ) : !compact ? (
+        {!compact && (
           <div
             className="mt-0.5 pl-4 text-[10.5px] sf-mono truncate"
             style={{ color: 'var(--hig-label-tertiary)' }}
           >
             {s.last_preview || statusLabel(s.status)}
           </div>
-        ) : null}
+        )}
+        </div>
       </div>
     );
   };
@@ -686,8 +1119,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
       data-state={open ? 'open' : 'closed'}
       aria-hidden={!open}
       className="hig-sidebar-shell shrink-0"
+      style={{
+        width: open ? `${width + 12}px` : '0px',
+        transition: resizing ? 'none' : undefined,
+      }}
     >
-      <div className="hig-sidebar-inner hig-glass rounded-2xl flex flex-col overflow-hidden select-none">
+      <div
+        className="hig-sidebar-inner hig-glass rounded-2xl flex flex-col overflow-hidden select-none"
+        style={{
+          width: `${width}px`,
+          transition: resizing ? 'none' : undefined,
+        }}
+      >
         {/* Top Bar: Search + New Group + Compact Density */}
         <div
           className="p-2.5 flex items-center gap-1.5"
@@ -712,6 +1155,137 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <X className="w-3.5 h-3.5" />
               </button>
+            )}
+          </div>
+
+          {/* Sort Mode Selector Popover (Folder & Session Dimensions) */}
+          <div ref={sortMenuRef} className="relative shrink-0">
+            <button
+              onClick={() => setSortMenuOpen((v) => !v)}
+              title={`排序：文件夹(${sortModeLabel(groupSortMode)}) · 会话(${sortModeLabel(
+                sessionSortMode
+              )})`}
+              className="hig-icon-btn w-7 h-7 rounded-lg flex items-center justify-center shrink-0 cursor-pointer"
+              style={{
+                background: sortMenuOpen ? 'var(--hig-blue-soft)' : 'transparent',
+                color: sortMenuOpen ? 'var(--hig-blue)' : 'var(--hig-label-secondary)',
+              }}
+            >
+              <ArrowUpDown className="w-3.5 h-3.5" />
+            </button>
+
+            {sortMenuPresence.mounted && (
+              <div
+                data-state={sortMenuPresence.state}
+                onMouseDown={(e) => e.stopPropagation()}
+                className="hig-popover absolute right-0 top-9 z-40 w-56 rounded-2xl hig-overlay-surface p-2.5 space-y-2.5"
+              >
+                {/* Dimension 1: Folder / Group */}
+                <div className="space-y-1">
+                  <div
+                    className="px-1 flex items-center justify-between text-[10.5px] font-semibold"
+                    style={{ color: 'var(--hig-label-secondary)' }}
+                  >
+                    <span>文件夹排序</span>
+                    <span
+                      className="text-[10px] font-normal"
+                      style={{ color: 'var(--hig-label-tertiary)' }}
+                    >
+                      外层分组
+                    </span>
+                  </div>
+                  <div
+                    className="relative grid grid-cols-2 p-0.5 rounded-xl"
+                    style={{
+                      background: 'var(--hig-input-bg)',
+                      border: '1px solid var(--hig-hairline)',
+                    }}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-[9px]"
+                      style={{
+                        background: 'var(--hig-blue-soft)',
+                        border: '1px solid var(--hig-blue-border)',
+                        transform:
+                          groupSortMode === 'created_desc'
+                            ? 'translate3d(100%, 0, 0)'
+                            : 'translate3d(0, 0, 0)',
+                        transition: 'transform 220ms var(--hig-spring-snappy)',
+                      }}
+                    />
+                    {SORT_OPTIONS.map((opt) => {
+                      const active = groupSortMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setGroupSortMode(opt.id)}
+                          className="relative z-10 h-7 rounded-[9px] text-[11.5px] font-medium transition-colors duration-150 cursor-pointer"
+                          style={{
+                            color: active ? 'var(--hig-blue)' : 'var(--hig-label-secondary)',
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Dimension 2: Session inside Folder */}
+                <div className="space-y-1">
+                  <div
+                    className="px-1 flex items-center justify-between text-[10.5px] font-semibold"
+                    style={{ color: 'var(--hig-label-secondary)' }}
+                  >
+                    <span>会话排序</span>
+                    <span
+                      className="text-[10px] font-normal"
+                      style={{ color: 'var(--hig-label-tertiary)' }}
+                    >
+                      文件夹内
+                    </span>
+                  </div>
+                  <div
+                    className="relative grid grid-cols-2 p-0.5 rounded-xl"
+                    style={{
+                      background: 'var(--hig-input-bg)',
+                      border: '1px solid var(--hig-hairline)',
+                    }}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-[9px]"
+                      style={{
+                        background: 'var(--hig-blue-soft)',
+                        border: '1px solid var(--hig-blue-border)',
+                        transform:
+                          sessionSortMode === 'created_desc'
+                            ? 'translate3d(100%, 0, 0)'
+                            : 'translate3d(0, 0, 0)',
+                        transition: 'transform 220ms var(--hig-spring-snappy)',
+                      }}
+                    />
+                    {SORT_OPTIONS.map((opt) => {
+                      const active = sessionSortMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setSessionSortMode(opt.id)}
+                          className="relative z-10 h-7 rounded-[9px] text-[11.5px] font-medium transition-colors duration-150 cursor-pointer"
+                          style={{
+                            color: active ? 'var(--hig-blue)' : 'var(--hig-label-secondary)',
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
             )}
           </div>
 
@@ -780,76 +1354,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
 
-        {/* Compact Attention Strip */}
-        {attentionList.length > 0 && (
-          <div
-            className="px-2.5 py-2 space-y-1.5"
-            style={{
-              borderBottom: '1px solid var(--hig-hairline)',
-              background: 'var(--hig-orange-soft)',
-            }}
-          >
-            <div
-              className="flex items-center justify-between text-[10.5px] font-semibold"
-              style={{ color: 'var(--hig-orange)' }}
-            >
-              <span className="flex items-center gap-1">
-                <Bell className="w-3 h-3" />
-                待处理队列 ({attentionList.length})
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {attentionList.map((s) => (
-                <button
-                  key={`att-${s.id}`}
-                  onClick={() => onSelectSession(s.id)}
-                  className="px-2 py-0.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1 max-w-full transition-opacity hover:opacity-85 cursor-pointer"
-                  style={{
-                    background: 'var(--hig-surface-elevated)',
-                    color: 'var(--hig-label-primary)',
-                    border: '1px solid var(--hig-orange-border)',
-                  }}
-                >
-                  <span className="truncate max-w-[120px]">{s.name}</span>
-                  {s.unread_count > 0 && (
-                    <span
-                      className="text-[9.5px] sf-mono font-semibold"
-                      style={{ color: 'var(--hig-blue)' }}
-                    >
-                      +{s.unread_count}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
         {/* Workspace Groups with Drag & Drop + Per-Group Add/Rename/Delete */}
         <div className="flex-1 overflow-y-auto px-2 py-2.5 space-y-2.5">
           {grouped.map(([ws, items]) => {
             const isCollapsed = !!collapsed[ws];
             const isDropTarget = dragOverGroup === ws;
             const isRenamingThis = editingGroup === ws;
-            const hasHiddenAttention =
-              isCollapsed &&
-              items.some((s) => s.status === 'needs_attention' || s.unread_count > 0);
+            const hasHiddenUnread =
+              isCollapsed && items.some((s) => s.unread_count > 0);
 
             return (
               <div
                 key={ws}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  if (dragOverGroup !== ws) setDragOverGroup(ws);
-                }}
-                onDragLeave={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-                    setDragOverGroup((prev) => (prev === ws ? null : prev));
-                  }
-                }}
-                onDrop={(e) => handleDropToGroup(ws, e)}
-                className="rounded-xl p-1 transition-all duration-150"
+                ref={(el) => registerGroupRef(ws, el)}
+                data-group-drop={ws}
+                className="relative rounded-xl p-1 transition-colors duration-150"
                 style={{
                   background: isDropTarget ? 'var(--hig-blue-soft)' : 'transparent',
                   border: `1px solid ${isDropTarget ? 'var(--hig-blue-border)' : 'transparent'}`,
@@ -943,10 +1462,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             style={{ background: 'var(--hig-blue)' }}
                           />
                         )}
-                        {hasHiddenAttention && (
+                        {hasHiddenUnread && (
                           <span
-                            className="w-1.5 h-1.5 rounded-full hig-dot-attention shrink-0 ml-0.5"
-                            style={{ background: 'var(--hig-orange)' }}
+                            className="w-1.5 h-1.5 rounded-full shrink-0 ml-0.5"
+                            style={{ background: 'var(--hig-blue)' }}
                           />
                         )}
                       </button>
@@ -999,6 +1518,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
+                              setGroupCreatedAt((prev) => {
+                                if (prev[ws] === undefined) return prev;
+                                const next = { ...prev };
+                                delete next[ws];
+                                return next;
+                              });
                               onDeleteGroup(ws);
                             }}
                             title="删除分组（组内会话将安全移回 Default）"
@@ -1030,7 +1555,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             : '（按预设代理）'}
                         </div>
                         {presets.map((p) => {
-                          const pm = AGENT_META[p.kind];
                           const willProxy = resolvePresetProxy(p);
                           return (
                             <button
@@ -1044,12 +1568,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               style={{ color: 'var(--hig-label-primary)' }}
                             >
                               <span className="flex items-center gap-2 min-w-0">
-                                <span
-                                  className="px-1.5 py-[1px] rounded-md text-[9px] sf-mono font-semibold shrink-0"
-                                  style={{ background: pm.tint, color: pm.hex }}
-                                >
-                                  {pm.short}
-                                </span>
+                                <AgentIconTile kind={p.kind} tileSize={20} iconSize={13} />
                                 <span className="text-[11.5px] truncate">{p.label}</span>
                               </span>
                               {willProxy && (
@@ -1070,31 +1589,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                 {/* Group Body */}
                 <div className="hig-disclosure" data-open={!isCollapsed ? 'true' : 'false'}>
-                  <div className="pt-0.5 space-y-0.5">
-                    {items.length === 0 ? (
-                      <div
-                        onClick={() => onSelectGroup(ws)}
-                        className="px-2.5 py-2 rounded-xl text-[11px] text-center border border-dashed cursor-pointer transition-colors"
-                        style={{
-                          borderColor:
-                            isDropTarget || activeGroup === ws
-                              ? 'var(--hig-blue-border)'
-                              : 'var(--hig-hairline)',
-                          color:
-                            isDropTarget || activeGroup === ws
-                              ? 'var(--hig-blue)'
-                              : 'var(--hig-label-tertiary)',
-                        }}
-                      >
-                        {isDropTarget
-                          ? `松开即可移入「${ws}」`
-                          : activeGroup === ws
-                          ? `已选中 · 底部新建将放入「${ws}」`
-                          : '点击选中此分组，或拖拽会话到此'}
-                      </div>
-                    ) : (
-                      items.map(renderRow)
-                    )}
+                  <div className="min-h-0">
+                    <div className="pt-1 pb-1.5 px-0.5 space-y-1">
+                      {items.length === 0 ? (
+                        <div
+                          onClick={() => onSelectGroup(ws)}
+                          className="px-2.5 py-2 rounded-xl text-[11px] text-center border border-dashed cursor-pointer transition-colors"
+                          style={{
+                            borderColor:
+                              isDropTarget || activeGroup === ws
+                                ? 'var(--hig-blue-border)'
+                                : 'var(--hig-hairline)',
+                            color:
+                              isDropTarget || activeGroup === ws
+                                ? 'var(--hig-blue)'
+                                : 'var(--hig-label-tertiary)',
+                          }}
+                        >
+                          {isDropTarget
+                            ? `松开即可移入「${ws}」`
+                            : activeGroup === ws
+                            ? `已选中 · 底部新建将放入「${ws}」`
+                            : '点击选中此分组，或拖拽会话到此'}
+                        </div>
+                      ) : (
+                        items.map(renderRow)
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1105,7 +1626,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="pt-1 px-1 flex items-center gap-1.5">
               <button
                 onClick={onResumeAllExited}
-                title="原地恢复所有已保存/已退出会话（Claude 自动续接上次对话）"
+                title="原地恢复所有已保存/已退出会话（自动续接各 Agent 上次对话）"
                 className="hig-capsule flex-1 h-7 px-2 text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
                 style={{ color: 'var(--hig-blue)' }}
               >
@@ -1267,7 +1788,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   style={{ color: 'var(--hig-label-primary)' }}
                 >
                   <span className="flex items-center gap-1.5 min-w-0">
-                    <Plus className="w-3 h-3 shrink-0 opacity-60" />
+                    <AgentIcon kind={preset.kind} size={13} />
                     <span className="text-[11.5px] font-medium truncate">{preset.label}</span>
                   </span>
                   <span className="flex items-center gap-1 shrink-0">
@@ -1288,6 +1809,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Floating drag ghost pill (Pointer Events DnD — works reliably on Windows WebView2 & macOS WKWebView) */}
+      {draggingSessionId && dragPointer && (() => {
+        const dragged = sessions.find((item) => item.id === draggingSessionId);
+        if (!dragged) return null;
+        const dm = AGENT_META[dragged.kind];
+        const canDrop = Boolean(dragOverGroup && dragOverGroup !== dragged.workspace);
+        return (
+          <div
+            className="fixed z-50 pointer-events-none px-2.5 py-1.5 rounded-full hig-sheet inline-flex items-center gap-1.5 shadow-lg"
+            style={{
+              left: dragPointer.x + 12,
+              top: dragPointer.y + 12,
+              border: `1px solid ${canDrop ? 'var(--hig-blue-border)' : 'var(--hig-hairline)'}`,
+            }}
+          >
+            {dragged.kind === 'shell' ? (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded text-[9.5px] sf-mono font-semibold"
+                style={{ background: dm.tint, color: dm.hex }}
+              >
+                <AgentIcon kind="shell" size={10} />
+                {sessionBadgeShort(dragged)}
+              </span>
+            ) : (
+              <AgentIconTile kind={dragged.kind} tileSize={18} iconSize={12} />
+            )}
+            <span
+              className="text-[12px] font-medium sf-mono"
+              style={{ color: 'var(--hig-label-primary)' }}
+            >
+              @{dragged.name}
+            </span>
+            {canDrop && dragOverGroup && (
+              <span
+                className="text-[11px] font-semibold"
+                style={{ color: 'var(--hig-blue)' }}
+              >
+                → {dragOverGroup}
+              </span>
+            )}
+          </div>
+        );
+      })()}
     </aside>
   );
 };

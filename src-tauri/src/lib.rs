@@ -7,6 +7,7 @@ pub mod launcher;
 pub mod metrics;
 pub mod pty_manager;
 pub mod quota;
+pub mod tray;
 
 use broker::{start_ipc_server, MessageBroker};
 use browser_manager::BrowserManager;
@@ -16,11 +17,10 @@ use fleet_core::{
 };
 use parking_lot::RwLock;
 use pty_manager::{EventSink, PtyDataEvent, PtyManager};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, RunEvent};
-#[cfg(target_os = "macos")]
-use tauri::WindowEvent;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use uuid::Uuid;
 
 struct TauriEventSink {
@@ -86,7 +86,8 @@ pub fn run() {
             let pty = Arc::new(PtyManager::new(token, fleet_bin, cfg.clone(), sink.clone()));
             let broker = Arc::new(MessageBroker::new(pty.clone()));
             let browser = Arc::new(BrowserManager::new(cfg.clone()));
-            browser.set_app_handle(handle);
+            browser.set_app_handle(handle.clone());
+            let quitting = Arc::new(AtomicBool::new(false));
 
             // Restore previously saved workspace sessions, colored scrollback, layout, and recent messages
             let restored_snap = config::load_workspace_snapshot();
@@ -224,6 +225,20 @@ pub fn run() {
                 }
             });
 
+            if let Err(e) = tray::setup_tray(
+                &handle,
+                tray::TrayDeps {
+                    pty: pty.clone(),
+                    config: cfg.clone(),
+                    proxy_health: proxy_health.clone(),
+                    proxy_egress: proxy_egress.clone(),
+                    quota_cache: quota_cache.clone(),
+                    quitting: quitting.clone(),
+                },
+            ) {
+                eprintln!("[agent-fleet] failed to setup system tray: {e:#}");
+            }
+
             app.manage(AppState {
                 pty,
                 broker,
@@ -233,6 +248,7 @@ pub fn run() {
                 proxy_egress,
                 quota_cache,
                 ui_layout,
+                quitting,
             });
 
             Ok(())
@@ -268,6 +284,7 @@ pub fn run() {
             commands::browser_get_state,
             commands::browser_set_panel_open,
             commands::browser_sync_bounds,
+            commands::browser_sync_slots,
             commands::browser_set_use_proxy,
             commands::browser_switch_engine,
             commands::browser_create_tab,
@@ -286,23 +303,33 @@ pub fn run() {
             commands::browser_select_profile,
             commands::browser_import_state,
             commands::browser_export_state,
+            commands::browser_get_storage_info,
+            commands::browser_set_data_dir,
+            commands::browser_clear_data,
+            commands::open_path_in_explorer,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Agent Fleet");
 
     app.run(|app_handle, event| match event {
-        // macOS native ergonomics: clicking the red close button hides the window while keeping
-        // all live CLI agents running in the background. Clicking the Dock icon reopens it instantly;
-        // pressing Cmd+Q saves the full workspace snapshot and cleanly shuts down all PTYs.
-        #[cfg(target_os = "macos")]
+        // Cross-platform close-to-tray ergonomics: clicking the window close button (X)
+        // hides the main window to the system tray (Windows) / Dock & menu bar (macOS) while
+        // keeping all live CLI agents running in the background. Use the tray "退出 Agent Fleet"
+        // action (or Cmd+Q on macOS) to save the workspace snapshot and exit cleanly.
         RunEvent::WindowEvent {
             label,
             event: WindowEvent::CloseRequested { api, .. },
             ..
         } => {
-            if let Some(win) = app_handle.get_window(&label) {
-                api.prevent_close();
-                let _ = win.hide();
+            let is_quitting = app_handle
+                .try_state::<AppState>()
+                .map(|s| s.quitting.load(Ordering::Acquire))
+                .unwrap_or(false);
+            if !is_quitting && label == "main" {
+                if let Some(win) = app_handle.get_window(&label) {
+                    api.prevent_close();
+                    let _ = win.hide();
+                }
             }
         }
         #[cfg(target_os = "macos")]
@@ -311,14 +338,12 @@ pub fn run() {
             ..
         } => {
             if !has_visible_windows {
-                if let Some(win) = app_handle.get_window("main") {
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                }
+                tray::show_main_window(app_handle);
             }
         }
         RunEvent::Exit => {
             if let Some(state) = app_handle.try_state::<AppState>() {
+                state.quitting.store(true, Ordering::Release);
                 // Save full workspace & terminal scrollback snapshot BEFORE terminating PTYs
                 let snap = WorkspaceSnapshot {
                     sessions: state.pty.snapshot_sessions(),
@@ -372,6 +397,7 @@ mod tests {
             true,
             &proxy,
             None,
+            None,
             "http://127.0.0.1:9999",
             "tok",
             None,
@@ -391,6 +417,7 @@ mod tests {
             true,
             &proxy,
             Some(true),
+            None,
             "http://127.0.0.1:9999",
             "tok",
             None,
@@ -425,6 +452,7 @@ mod tests {
             true,
             &proxy,
             Some(false),
+            None,
             "http://127.0.0.1:9999",
             "tok",
             None,
@@ -809,7 +837,7 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings
 
         // Resume IN-PLACE on the exact same session ID
         let resumed = pty2
-            .resume_session(&spawned.id, vec![], None)
+            .resume_session(&spawned.id, vec![], None, None)
             .expect("in-place resume");
         assert_eq!(resumed.id, spawned.id);
         assert_eq!(resumed.name, "keep-me");
@@ -914,5 +942,165 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings
         assert_eq!(wins.len(), 2);
         assert!((wins[0].remaining_percent.unwrap() - 81.5).abs() < 0.1);
         assert!((wins[1].remaining_percent.unwrap() - 60.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn quick_memory_and_network_speed_formatters_work() {
+        assert_eq!(metrics::format_bytes_compact(512), "512 B");
+        assert_eq!(metrics::format_bytes_compact(1536), "2 KB");
+        assert_eq!(metrics::format_bytes_compact(12 * 1024 * 1024), "12.0 MB");
+        assert_eq!(metrics::format_speed_compact(0), "0 B/s");
+        assert_eq!(metrics::format_speed_compact(2048), "2.0 KB/s");
+        assert_eq!(metrics::format_speed_compact(3 * 1024 * 1024), "3.00 MB/s");
+
+        let cfg = Arc::new(RwLock::new(config::default_config()));
+        let pty = PtyManager::new("mem-tok".into(), None, cfg, Arc::new(NoopEventSink));
+        let (total_rss, app_rss, _agents_rss, proc_count) =
+            metrics::collect_quick_memory_summary(&pty);
+        assert!(total_rss > 0, "Expected non-zero total RSS");
+        assert!(app_rss > 0, "Expected non-zero app RSS");
+        assert!(proc_count >= 1, "Expected at least current process");
+
+        let mut sampler = metrics::NetworkSpeedSampler::new();
+        let _first = sampler.sample();
+    }
+
+    #[test]
+    fn multi_shell_detection_and_syntax_builders_work() {
+        let shells = launcher::detect_available_shells(None);
+        assert!(!shells.is_empty(), "Should detect at least one shell");
+        #[cfg(target_os = "windows")]
+        {
+            assert!(
+                shells.iter().all(|s| matches!(s.id.as_str(), "pwsh" | "powershell" | "cmd")),
+                "Windows should only list PowerShell and CMD, got: {:?}",
+                shells
+            );
+            assert!(shells.iter().any(|s| s.id == "powershell"));
+            assert!(shells.iter().any(|s| s.id == "cmd"));
+        }
+        assert_eq!(launcher::detect_shell_family("cmd.exe"), launcher::ShellFamily::Cmd);
+        assert_eq!(
+            launcher::detect_shell_family(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            launcher::ShellFamily::PowerShell
+        );
+        assert_eq!(
+            launcher::detect_shell_family(r"D:\LenovoSoftstore\Git\bin\bash.exe"),
+            launcher::ShellFamily::Posix
+        );
+
+        let mut proxy = fleet_core::ProxyConfig::default();
+        proxy.http_proxy = "http://127.0.0.1:7001".into();
+        proxy.https_proxy = "http://127.0.0.1:7001".into();
+        proxy.all_proxy = "socks5://127.0.0.1:7002".into();
+
+        let cmd_on = launcher::build_proxy_toggle_command(launcher::ShellFamily::Cmd, &proxy, true);
+        assert!(cmd_on.contains("set \"http_proxy=http://127.0.0.1:7001\""));
+        let ps_on = launcher::build_proxy_toggle_command(launcher::ShellFamily::PowerShell, &proxy, true);
+        assert!(ps_on.contains("$env:http_proxy='http://127.0.0.1:7001'"));
+        let bash_on = launcher::build_proxy_toggle_command(launcher::ShellFamily::Posix, &proxy, true);
+        assert!(bash_on.contains("export http_proxy='http://127.0.0.1:7001'"));
+
+        let (cmd_promote, _, _) = launcher::build_inplace_agent_command(
+            "s1",
+            "dev",
+            "Default",
+            &AgentKind::Codex,
+            None,
+            &["--model".into(), "gpt-5".into()],
+            false,
+            launcher::ShellFamily::Cmd,
+            "",
+            "",
+            None,
+        );
+        assert_eq!(cmd_promote, "codex --model gpt-5");
+
+        let (ps_promote, _, _) = launcher::build_inplace_agent_command(
+            "s1",
+            "dev",
+            "Default",
+            &AgentKind::Codex,
+            None,
+            &["--model".into(), "gpt-5".into()],
+            false,
+            launcher::ShellFamily::PowerShell,
+            "",
+            "",
+            None,
+        );
+        assert!(
+            ps_promote == "& 'codex' '--model' 'gpt-5'"
+                || ps_promote == "& 'codex.cmd' '--model' 'gpt-5'",
+            "Unexpected PowerShell promote cmd: {}",
+            ps_promote
+        );
+    }
+
+    #[test]
+    fn cli_resume_args_and_id_extraction_work() {
+        // 1. Default continue/resume args when no explicit session ID was printed
+        let (claude_args, claude_lbl) = launcher::build_resume_args(
+            &AgentKind::Claude,
+            &["--model".into(), "sonnet".into()],
+            &[],
+            true,
+            &[],
+        );
+        assert_eq!(claude_args, vec!["--continue", "--model", "sonnet"]);
+        assert_eq!(claude_lbl.as_deref(), Some("--continue"));
+
+        let (codex_args, codex_lbl) = launcher::build_resume_args(
+            &AgentKind::Codex,
+            &["--model".into(), "gpt-5".into()],
+            &[],
+            true,
+            &[],
+        );
+        assert_eq!(codex_args, vec!["resume", "--last", "--model", "gpt-5"]);
+        assert_eq!(codex_lbl.as_deref(), Some("resume --last"));
+
+        let (agy_args, agy_lbl) = launcher::build_resume_args(
+            &AgentKind::Agy,
+            &["--mode".into(), "auto".into()],
+            &[],
+            true,
+            &[],
+        );
+        assert_eq!(agy_args, vec!["--continue", "--mode", "auto"]);
+        assert_eq!(agy_lbl.as_deref(), Some("--continue"));
+
+        // 2. Exact conversation/session ID extraction from terminal exit output
+        let codex_lines = vec![
+            "Session finished.".into(),
+            "To continue this session, run codex resume 019a1234-5678-7abc-def0-123456789abc".into(),
+        ];
+        let (codex_exact, _) = launcher::build_resume_args(
+            &AgentKind::Codex,
+            &["resume".into(), "--last".into(), "--full-auto".into()],
+            &[],
+            true,
+            &codex_lines,
+        );
+        assert_eq!(
+            codex_exact,
+            vec!["resume", "019a1234-5678-7abc-def0-123456789abc", "--full-auto"]
+        );
+
+        let agy_lines = vec!["Resume with: agy --resume conv_92497015-97f2".into()];
+        let (agy_exact, _) =
+            launcher::build_resume_args(&AgentKind::Agy, &["--continue".into()], &[], true, &agy_lines);
+        assert_eq!(agy_exact, vec!["--resume", "conv_92497015-97f2"]);
+
+        // 3. Fresh conversation strips stale resume flags cleanly
+        let (fresh_codex, fresh_lbl) = launcher::build_resume_args(
+            &AgentKind::Codex,
+            &["resume".into(), "--last".into(), "--full-auto".into()],
+            &[],
+            false,
+            &codex_lines,
+        );
+        assert_eq!(fresh_codex, vec!["--full-auto"]);
+        assert!(fresh_lbl.is_none());
     }
 }

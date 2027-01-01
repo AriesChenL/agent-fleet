@@ -5,6 +5,8 @@ import { BrowserPanel } from './components/BrowserPanel';
 import { CommandPalette } from './components/CommandPalette';
 import { LaunchModal } from './components/LaunchModal';
 import { MessageDrawer } from './components/MessageDrawer';
+import { PanelResizer } from './components/PanelResizer';
+import { SettingsModal, type SettingsSection } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { Stage } from './components/Stage';
 import { TopBar } from './components/TopBar';
@@ -26,6 +28,7 @@ import type {
   ProxyConfig,
   ProxyHealth,
   SessionInfo,
+  ShellProfile,
   SpawnSessionRequest,
   ThemeMode,
 } from './types';
@@ -35,8 +38,9 @@ const FALLBACK_CONFIG: AppConfig = {
   fleets: [],
   groups: ['Default'],
   default_cwd: '~',
+  default_shell: null,
   font_size: 13,
-  font_family: '"SF Mono", ui-monospace, Menlo, Consolas, monospace',
+  font_family: '"JetBrains Mono", "Microsoft YaHei UI", "PingFang SC", ui-monospace, Menlo, Consolas, monospace',
   line_height: 1.28,
   proxy: {
     enabled: false,
@@ -67,6 +71,7 @@ export default function App() {
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [config, setConfig] = useState<AppConfig>(FALLBACK_CONFIG);
   const [availableClis, setAvailableClis] = useState<Record<string, boolean>>({});
+  const [availableShells, setAvailableShells] = useState<ShellProfile[]>([]);
   const [platform, setPlatform] = useState<string>('macos');
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
@@ -76,6 +81,17 @@ export default function App() {
 
   const [layout, setLayout] = useState<LayoutMode>('focus');
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    const saved = Number(window.localStorage.getItem('agent-fleet-sidebar-width'));
+    return Number.isFinite(saved) && saved >= 210 && saved <= 440 ? saved : 276;
+  });
+  const [sidebarResizing, setSidebarResizing] = useState(false);
+  const [browserWidth, setBrowserWidth] = useState<number>(() => {
+    const saved = Number(window.localStorage.getItem('agent-fleet-browser-width'));
+    return Number.isFinite(saved) && saved >= 360 && saved <= 980 ? saved : 560;
+  });
+  const [browserResizing, setBrowserResizing] = useState(false);
+  const [viewportWidth, setViewportWidth] = useState<number>(() => window.innerWidth);
   const [activeGroup, setActiveGroup] = useState<string>('Default');
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [searchSessionId, setSearchSessionId] = useState<string | null>(null);
@@ -89,8 +105,12 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [launcherState, setLauncherState] = useState<{
     open: boolean;
-    tab: 'single' | 'fleet' | 'proxy' | 'presets';
+    tab: 'single' | 'fleet';
   }>({ open: false, tab: 'single' });
+  const [settingsState, setSettingsState] = useState<{
+    open: boolean;
+    section: SettingsSection;
+  }>({ open: false, section: 'general' });
 
   const [proxyHealth, setProxyHealth] = useState<ProxyHealth | null>(null);
   const [proxyCheck, setProxyCheck] = useState<ProxyCheckResult | null>(null);
@@ -111,11 +131,29 @@ export default function App() {
   activeSessionIdRef.current = activeSessionId;
   const sessionsRef = useRef<SessionInfo[]>(sessions);
   sessionsRef.current = sessions;
+  const layoutRef = useRef<LayoutMode>(layout);
+  layoutRef.current = layout;
+  const slotIdsRef = useRef<string[]>(slotIds);
+  slotIdsRef.current = slotIds;
 
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
+  }, []);
+
+  useEffect(() => {
+    window.localStorage.setItem('agent-fleet-sidebar-width', String(sidebarWidth));
+  }, [sidebarWidth]);
+
+  useEffect(() => {
+    window.localStorage.setItem('agent-fleet-browser-width', String(browserWidth));
+  }, [browserWidth]);
+
+  useEffect(() => {
+    const onWinResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onWinResize);
+    return () => window.removeEventListener('resize', onWinResize);
   }, []);
 
   const refocusActiveTerminal = useCallback(() => {
@@ -239,6 +277,7 @@ export default function App() {
         setProxyHealth(boot.proxy_health);
         if (boot.proxy_egress) setProxyCheck(boot.proxy_egress);
         setAvailableClis(boot.available_clis);
+        setAvailableShells(boot.available_shells ?? []);
         setPlatform(boot.platform);
         fleetApi
           .browserGetState()
@@ -257,25 +296,33 @@ export default function App() {
         if (boot.sessions.length > 0) {
           const idSet = new Set(boot.sessions.map((s) => s.id));
           const savedUi = boot.ui_layout;
-          const restoredActive =
-            savedUi?.active_session_id && idSet.has(savedUi.active_session_id)
-              ? savedUi.active_session_id
-              : boot.sessions[0].id;
-          const restoredSlots =
-            savedUi?.slot_ids?.filter((id) => idSet.has(id)) ?? [];
-          setActiveSessionId(restoredActive);
-          const restoredObj = boot.sessions.find((s) => s.id === restoredActive);
-          if (restoredObj?.workspace) setActiveGroup(restoredObj.workspace);
-          setSlotIds(
-            restoredSlots.length > 0
-              ? restoredSlots.slice(0, 4)
-              : boot.sessions.slice(0, 4).map((s) => s.id)
-          );
-          if (
+          const validSavedLayout =
             savedUi?.layout &&
             ['focus', 'split2', 'grid4', 'overview'].includes(savedUi.layout)
-          ) {
-            setLayout(savedUi.layout as LayoutMode);
+              ? (savedUi.layout as LayoutMode)
+              : null;
+          const restoredSlots =
+            savedUi?.slot_ids?.filter((id) => idSet.has(id)) ?? [];
+
+          if (validSavedLayout) {
+            setLayout(validSavedLayout);
+            setSlotIds(restoredSlots.slice(0, 4));
+            const restoredActive =
+              savedUi?.active_session_id && idSet.has(savedUi.active_session_id)
+                ? savedUi.active_session_id
+                : validSavedLayout === 'focus'
+                ? null
+                : restoredSlots[0] ?? null;
+            setActiveSessionId(restoredActive);
+            const restoredObj = restoredActive
+              ? boot.sessions.find((s) => s.id === restoredActive)
+              : boot.sessions[0];
+            if (restoredObj?.workspace) setActiveGroup(restoredObj.workspace);
+          } else {
+            const first = boot.sessions[0];
+            setActiveSessionId(first.id);
+            if (first.workspace) setActiveGroup(first.workspace);
+            setSlotIds(boot.sessions.slice(0, 4).map((s) => s.id));
           }
           if (boot.sessions.every((s) => s.status === 'exited')) {
             showToast(`已恢复上次的 ${boot.sessions.length} 个会话记录，点击「恢复运行」即可原地续接`);
@@ -334,16 +381,37 @@ export default function App() {
               const curList = sessionsRef.current;
               const idx = curList.findIndex((s) => s.id === sid);
               const remaining = curList.filter((s) => s.id !== sid);
+              const remainingIds = new Set(remaining.map((s) => s.id));
+              const curLayout = layoutRef.current;
+              const baseSlots =
+                curLayout === 'split2' || curLayout === 'grid4'
+                  ? slotIdsRef.current
+                      .filter((id) => id === sid || remainingIds.has(id))
+                      .slice(0, curLayout === 'split2' ? 2 : 4)
+                  : slotIdsRef.current;
+              const nextSlots = baseSlots.filter((id) => id !== sid);
               setSessions(remaining);
               if (activeSessionIdRef.current === sid) {
                 if (remaining.length === 0) {
                   setActiveSessionId(null);
-                } else {
+                  setSlotIds([]);
+                } else if (curLayout === 'focus') {
                   const neighborIdx = Math.min(Math.max(idx, 0), remaining.length - 1);
-                  setActiveSessionId(remaining[neighborIdx].id);
+                  const nextId = remaining[neighborIdx].id;
+                  setActiveSessionId(nextId);
+                  setSlotIds(
+                    nextSlots.includes(nextId)
+                      ? nextSlots
+                      : [nextId, ...nextSlots].slice(0, 4)
+                  );
+                } else {
+                  const nextVisible = nextSlots.find((id) => remainingIds.has(id)) ?? null;
+                  setActiveSessionId(nextVisible);
+                  setSlotIds(nextSlots);
                 }
+              } else {
+                setSlotIds(nextSlots);
               }
-              setSlotIds((prev) => prev.filter((id) => id !== sid));
               setSearchSessionId((prev) => (prev === sid ? null : prev));
             })
           )
@@ -407,6 +475,24 @@ export default function App() {
           )
         )
           return;
+
+        if (
+          !register(
+            await fleetApi.onOpenLauncher((tab) => {
+              if (tab === 'proxy') {
+                setLauncherState((prev) => ({ ...prev, open: false }));
+                setSettingsState({ open: true, section: 'proxy' });
+              } else if (tab === 'presets') {
+                setLauncherState((prev) => ({ ...prev, open: false }));
+                setSettingsState({ open: true, section: 'general' });
+              } else {
+                setSettingsState((prev) => ({ ...prev, open: false }));
+                setLauncherState({ open: true, tab });
+              }
+            })
+          )
+        )
+          return;
       } catch (err) {
         showToast(`初始化失败: ${String(err)}`);
       }
@@ -423,10 +509,11 @@ export default function App() {
   useEffect(() => {
     if (sessions.length === 0) {
       setActiveSessionId(null);
+      setSlotIds([]);
       return;
     }
-    if (!activeSessionId || !sessions.some((s) => s.id === activeSessionId)) {
-      setActiveSessionId(sessions[0].id);
+    if (activeSessionId && !sessions.some((s) => s.id === activeSessionId)) {
+      setActiveSessionId(null);
     }
   }, [sessions, activeSessionId]);
 
@@ -442,37 +529,116 @@ export default function App() {
 
   const visibleSessionIds = useMemo(() => {
     if (layout === 'overview') return [];
-    if (layout === 'focus') return activeSessionId ? [activeSessionId] : [];
+    const idSet = new Set(sessions.map((s) => s.id));
+    if (layout === 'focus') {
+      return activeSessionId && idSet.has(activeSessionId) ? [activeSessionId] : [];
+    }
     const max = layout === 'split2' ? 2 : 4;
     const result: string[] = [];
     for (const id of slotIds) {
-      if (sessions.some((s) => s.id === id) && !result.includes(id)) {
+      if (idSet.has(id) && !result.includes(id)) {
         result.push(id);
       }
       if (result.length >= max) break;
     }
-    for (const s of sessions) {
-      if (result.length >= max) break;
-      if (!result.includes(s.id)) result.push(s.id);
-    }
     return result;
   }, [layout, activeSessionId, slotIds, sessions]);
+
+  const changeLayout = useCallback((nextMode: LayoutMode) => {
+    setLayout(nextMode);
+    if (nextMode === 'split2' || nextMode === 'grid4') {
+      const desired = nextMode === 'split2' ? 2 : 4;
+      const curSessions = sessionsRef.current;
+      const idSet = new Set(curSessions.map((s) => s.id));
+      const seed: string[] = [];
+      const curActive = activeSessionIdRef.current;
+      if (curActive && idSet.has(curActive)) {
+        seed.push(curActive);
+      }
+      for (const id of slotIdsRef.current) {
+        if (idSet.has(id) && !seed.includes(id)) {
+          seed.push(id);
+        }
+      }
+      for (const s of curSessions) {
+        if (seed.length >= desired) break;
+        if (!seed.includes(s.id)) seed.push(s.id);
+      }
+      const nextSlots = seed.slice(0, desired);
+      setSlotIds(nextSlots);
+      if (!curActive && nextSlots.length > 0) {
+        setActiveSessionId(nextSlots[0]);
+        requestAnimationFrame(() => terminalRegistry.focus(nextSlots[0]));
+      }
+    }
+  }, []);
+
+  const hidePane = useCallback(
+    (id: string) => {
+      const target = sessionsRef.current.find((s) => s.id === id);
+      const curLayout = layoutRef.current;
+      const validIds = new Set(sessionsRef.current.map((s) => s.id));
+      const curVisibleSlots =
+        curLayout === 'split2' || curLayout === 'grid4'
+          ? slotIdsRef.current
+              .filter((x) => validIds.has(x))
+              .slice(0, curLayout === 'split2' ? 2 : 4)
+          : slotIdsRef.current.filter((x) => validIds.has(x));
+      const nextSlots = curVisibleSlots.filter((x) => x !== id);
+
+      setSlotIds(nextSlots);
+      setSearchSessionId((prev) => (prev === id ? null : prev));
+
+      if (curLayout === 'focus') {
+        if (activeSessionIdRef.current === id) {
+          setActiveSessionId(null);
+        }
+      } else if (activeSessionIdRef.current === id) {
+        const removedIdx = curVisibleSlots.indexOf(id);
+        if (nextSlots.length === 0) {
+          setActiveSessionId(null);
+        } else {
+          const nextIdx = Math.min(Math.max(removedIdx, 0), nextSlots.length - 1);
+          const nextFocusId = nextSlots[nextIdx];
+          setActiveSessionId(nextFocusId);
+          requestAnimationFrame(() => terminalRegistry.focus(nextFocusId));
+        }
+      }
+
+      if (target) {
+        showToast(
+          target.status === 'exited'
+            ? `已收起 @${target.name} 窗口，点击左侧随时重新打开`
+            : `已收起 @${target.name} 窗口（后台继续运行），点击左侧随时重新打开`
+        );
+      }
+    },
+    [showToast]
+  );
 
   const selectSession = useCallback(
     (id: string) => {
       const target = sessions.find((s) => s.id === id);
       if (!target) {
-        showToast('该会话已关闭');
+        showToast('该会话已删除');
         return;
       }
       setActiveSessionId(id);
       if (target.workspace) setActiveGroup(target.workspace);
       if (layout === 'overview') {
         setLayout('focus');
-      } else if (layout !== 'focus' && !visibleSessionIds.includes(id)) {
-        // Replace the currently focused slot in-place to preserve spatial memory
-        setSlotIds((prev) => {
-          const base = visibleSessionIds.length > 0 ? [...visibleSessionIds] : [...prev];
+        setSlotIds((prev) => [id, ...prev.filter((x) => x !== id)].slice(0, 4));
+      } else if (layout === 'focus') {
+        setSlotIds((prev) => [id, ...prev.filter((x) => x !== id)].slice(0, 4));
+      } else if (!visibleSessionIds.includes(id)) {
+        const max = layout === 'split2' ? 2 : 4;
+        setSlotIds(() => {
+          const base = visibleSessionIds.length > 0 ? [...visibleSessionIds] : [];
+          if (base.length < max) {
+            // Open directly into an available split slot without replacing existing panes
+            return [...base, id].slice(0, 4);
+          }
+          // Replace the currently focused slot in-place to preserve spatial memory
           const replaceIdx = activeSessionId ? base.indexOf(activeSessionId) : 0;
           const idx = replaceIdx >= 0 ? replaceIdx : 0;
           const next = base.filter((x) => x !== id);
@@ -490,12 +656,20 @@ export default function App() {
     (id: string) => {
       setActiveSessionId(id);
       setSlotIds((prev) => {
-        const filtered = prev.filter((x) => x !== id);
-        if (activeSessionId && activeSessionId !== id) {
-          return [activeSessionId, id, ...filtered.filter((x) => x !== activeSessionId)].slice(
-            0,
-            4
-          );
+        const validIds = new Set(sessionsRef.current.map((s) => s.id));
+        const curVisible =
+          layout === 'focus'
+            ? activeSessionId && validIds.has(activeSessionId)
+              ? [activeSessionId]
+              : []
+            : prev.filter((x) => validIds.has(x));
+        const filtered = curVisible.filter((x) => x !== id);
+        if (activeSessionId && activeSessionId !== id && validIds.has(activeSessionId)) {
+          return [
+            activeSessionId,
+            id,
+            ...filtered.filter((x) => x !== activeSessionId),
+          ].slice(0, 4);
         }
         return [id, ...filtered].slice(0, 4);
       });
@@ -615,18 +789,59 @@ export default function App() {
     [ensureGroupExists, layout, showToast]
   );
 
+  const resolveDefaultShellProfile = useCallback((): ShellProfile | undefined => {
+    const spec = config.default_shell?.trim();
+    if (spec) {
+      const lower = spec.toLowerCase();
+      const matched = availableShells.find(
+        (s) => s.id.toLowerCase() === lower || s.program.toLowerCase() === lower
+      );
+      if (matched) return matched;
+    }
+    return availableShells[0];
+  }, [config.default_shell, availableShells]);
+
+  const setDefaultShell = useCallback(
+    async (shell: ShellProfile) => {
+      const nextPresets = config.presets.map((p) =>
+        p.id === 'shell' && p.kind === 'shell'
+          ? { ...p, command: shell.program, args: shell.args }
+          : p
+      );
+      const nextCfg: AppConfig = {
+        ...config,
+        default_shell: shell.id,
+        presets: nextPresets,
+      };
+      setConfig(nextCfg);
+      try {
+        const saved = await fleetApi.saveConfig(nextCfg);
+        setConfig(saved);
+        showToast(`默认终端已设为「${shell.label}」（普通终端与 Agent 回落均生效）`);
+      } catch (err) {
+        showToast(`保存默认终端失败: ${String(err)}`);
+      }
+    },
+    [config, showToast]
+  );
+
   const quickLaunchPreset = useCallback(
     async (preset: AgentPreset, useProxy = false, targetWorkspace?: string) => {
       const activeSession = sessions.find((s) => s.id === activeSessionId);
       const cwd = preset.default_cwd || activeSession?.cwd || config.default_cwd;
       const workspace = targetWorkspace || activeGroup || activeSession?.workspace || 'Default';
+      // The built-in "shell" preset always follows the user's chosen default terminal
+      const defaultSh =
+        preset.id === 'shell' && preset.kind === 'shell'
+          ? resolveDefaultShellProfile()
+          : undefined;
       await spawnSingle({
-        name: preset.id,
+        name: defaultSh ? defaultSh.id : preset.id,
         workspace,
         role: '',
         kind: preset.kind,
-        command: preset.command,
-        args: preset.args,
+        command: defaultSh ? defaultSh.program : preset.command,
+        args: defaultSh ? defaultSh.args : preset.args,
         cwd,
         env: preset.env,
         inject_comms: preset.inject_comms,
@@ -634,21 +849,29 @@ export default function App() {
         use_proxy: useProxy,
       });
     },
-    [sessions, activeSessionId, activeGroup, config.default_cwd, spawnSingle]
+    [
+      sessions,
+      activeSessionId,
+      activeGroup,
+      config.default_cwd,
+      resolveDefaultShellProfile,
+      spawnSingle,
+    ]
   );
 
   const quickNewShell = useCallback(
-    async (useProxy = false) => {
+    async (useProxy = false, shell?: ShellProfile) => {
       const activeSession = sessions.find((s) => s.id === activeSessionId);
       const cwd = activeSession?.cwd || config.default_cwd;
       const workspace = activeGroup || activeSession?.workspace || 'Default';
+      const chosen = shell ?? resolveDefaultShellProfile();
       await spawnSingle({
-        name: 'shell',
+        name: chosen?.id || 'shell',
         workspace,
         role: '',
         kind: 'shell',
-        command: null,
-        args: [],
+        command: chosen?.program ?? null,
+        args: chosen?.args ?? [],
         cwd,
         env: {},
         inject_comms: true,
@@ -656,7 +879,14 @@ export default function App() {
         use_proxy: useProxy,
       });
     },
-    [sessions, activeSessionId, activeGroup, config.default_cwd, spawnSingle]
+    [
+      sessions,
+      activeSessionId,
+      activeGroup,
+      config.default_cwd,
+      resolveDefaultShellProfile,
+      spawnSingle,
+    ]
   );
 
   const promoteSession = useCallback(
@@ -741,7 +971,7 @@ export default function App() {
       try {
         await fleetApi.closeSession(id);
       } catch (err) {
-        showToast(`关闭失败: ${String(err)}`);
+        showToast(`删除失败: ${String(err)}`);
       }
     },
     [showToast]
@@ -773,19 +1003,36 @@ export default function App() {
   }, [sessions, showToast]);
 
   const resumeSession = useCallback(
-    async (id: string, extraArgs: string[] = [], useProxyOverride?: boolean) => {
+    async (
+      id: string,
+      extraArgs: string[] = [],
+      useProxyOverride?: boolean,
+      continueSession?: boolean
+    ) => {
       try {
+        const shouldContinue = continueSession ?? (extraArgs.length === 0 ? true : undefined);
         const resumed = await fleetApi.resumeSession(
           id,
           extraArgs,
-          useProxyOverride ?? null
+          useProxyOverride ?? null,
+          shouldContinue ?? null
         );
         setActiveSessionId(resumed.id);
+        setSlotIds((prev) =>
+          prev.includes(resumed.id) ? prev : [resumed.id, ...prev].slice(0, 4)
+        );
         requestAnimationFrame(() => terminalRegistry.focus(resumed.id));
+        const proxyLabel = resumed.proxy_enabled ? '带代理' : '直连';
+        const isAgent =
+          resumed.kind === 'claude' ||
+          resumed.kind === 'codex' ||
+          resumed.kind === 'agy';
         showToast(
-          extraArgs.includes('--continue')
-            ? `正在续接 @${resumed.name} 上次对话…`
-            : `已原地恢复 @${resumed.name}`
+          isAgent && shouldContinue !== false
+            ? `正在续接 @${resumed.name} 上次对话（${proxyLabel}）…`
+            : isAgent
+            ? `已新开 @${resumed.name} 对话（${proxyLabel}）`
+            : `已原地恢复 @${resumed.name}（${proxyLabel}）`
         );
       } catch (err) {
         showToast(`恢复失败: ${String(err)}`);
@@ -799,15 +1046,14 @@ export default function App() {
     let okCount = 0;
     for (const s of exited) {
       try {
-        const extra = s.kind === 'claude' ? ['--continue'] : [];
-        await fleetApi.resumeSession(s.id, extra, null);
+        await fleetApi.resumeSession(s.id, [], null, true);
         okCount += 1;
       } catch {
         // continue resuming remaining sessions
       }
     }
     if (okCount > 0) {
-      showToast(`已原地恢复 ${okCount} 个会话`);
+      showToast(`已原地续接恢复 ${okCount} 个会话`);
       refocusActiveTerminal();
     }
   }, [sessions, showToast, refocusActiveTerminal]);
@@ -958,6 +1204,25 @@ export default function App() {
     selectSession(next.id);
   }, [attentionSessions, activeSessionId, selectSession, showToast]);
 
+  const openLauncherOrSettings = useCallback(
+    (tab: 'single' | 'fleet' | 'proxy' | 'presets') => {
+      if (tab === 'proxy' || tab === 'presets') {
+        setLauncherState((prev) => ({ ...prev, open: false }));
+        setSettingsState({ open: true, section: tab });
+      } else {
+        setSettingsState((prev) => ({ ...prev, open: false }));
+        setLauncherState({ open: true, tab });
+      }
+    },
+    []
+  );
+
+  const openSettings = useCallback((section: SettingsSection = 'general') => {
+    setLauncherState((prev) => ({ ...prev, open: false }));
+    setPaletteOpen(false);
+    setSettingsState({ open: true, section });
+  }, []);
+
   const isMac = platform === 'macos';
 
   useShortcuts(
@@ -980,20 +1245,21 @@ export default function App() {
           if (!activeSessionId) return;
           setSearchSessionId((prev) => (prev === activeSessionId ? null : activeSessionId));
         },
-        onNewSession: () => setLauncherState({ open: true, tab: 'single' }),
+        onNewSession: () => {
+          setSettingsState((prev) => ({ ...prev, open: false }));
+          setLauncherState({ open: true, tab: 'single' });
+        },
+        onOpenSettings: () =>
+          setSettingsState((prev) =>
+            prev.open ? { ...prev, open: false } : { open: true, section: 'general' }
+          ),
         onNewShell: (useProxy) => void quickNewShell(useProxy),
         onCloseActive: () => {
-          if (!activeSessionId) return;
-          const active = sessions.find((s) => s.id === activeSessionId);
-          if (!active) return;
-          if (active.status === 'exited') {
-            void closeSession(active.id);
-          } else {
-            showToast(`@${active.name} 仍在运行中，请点击标题栏 × 两次确认关闭`);
-          }
+          if (!activeSessionId || layoutRef.current === 'overview') return;
+          hidePane(activeSessionId);
         },
         onToggleSplit: () =>
-          setLayout((prev) => (prev === 'split2' ? 'focus' : 'split2')),
+          changeLayout(layoutRef.current === 'split2' ? 'focus' : 'split2'),
         onZoomIn: () => adjustFontSize(config.font_size + 1),
         onZoomOut: () => adjustFontSize(config.font_size - 1),
         onZoomReset: () => adjustFontSize(13),
@@ -1007,9 +1273,9 @@ export default function App() {
         activeSessionId,
         quickNewShell,
         sessions,
-        closeSession,
+        hidePane,
+        changeLayout,
         selectSession,
-        showToast,
         adjustFontSize,
         config.font_size,
         browserState.open,
@@ -1030,7 +1296,6 @@ export default function App() {
       {/* Unified macOS Liquid Glass Toolbar */}
       <TopBar
         sessions={sessions}
-        attentionSessions={attentionSessions}
         unreadMessages={unreadMessages}
         layout={layout}
         sidebarOpen={sidebarOpen}
@@ -1043,11 +1308,10 @@ export default function App() {
         proxyCheck={proxyCheck}
         checkingProxy={checkingProxy}
         isMac={isMac}
-        onChangeLayout={setLayout}
-        onJumpAttention={jumpAttention}
+        onChangeLayout={changeLayout}
         onOpenPalette={() => setPaletteOpen(true)}
-        onOpenLauncher={(tab) => setLauncherState({ open: true, tab })}
-        onQuickNewShell={(useProxy) => void quickNewShell(useProxy)}
+        onOpenLauncher={(tab) => openLauncherOrSettings(tab)}
+        onOpenSettings={(sec) => openSettings(sec ?? 'general')}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onToggleBrowser={() => {
           const nextOpen = !browserState.open;
@@ -1061,10 +1325,12 @@ export default function App() {
         onNotify={showToast}
       />
 
-      {/* Apple HIG Floating Three-Column Workspace (Smooth Sidebars, Zero Clipped Shadows!) */}
+      {/* Apple HIG Floating Three-Column Workspace with Best-Practice Split Resizers */}
       <div className="flex-1 min-h-0 flex px-2.5 pb-2.5">
         <Sidebar
           open={sidebarOpen}
+          width={sidebarWidth}
+          resizing={sidebarResizing}
           sessions={sessions}
           groups={config.groups ?? ['Default']}
           activeGroup={activeGroup}
@@ -1082,7 +1348,7 @@ export default function App() {
           onRelaunchSession={(id) => {
             const target = sessions.find((s) => s.id === id);
             if (target?.status === 'exited') {
-              void resumeSession(id);
+              void resumeSession(id, [], undefined, true);
             } else {
               void relaunchSession(id);
             }
@@ -1095,16 +1361,39 @@ export default function App() {
           onQuickLaunchPreset={(preset, useProxy, ws) =>
             void quickLaunchPreset(preset, useProxy, ws)
           }
-          onOpenLauncher={(tab) => setLauncherState({ open: true, tab })}
+          onOpenLauncher={openLauncherOrSettings}
           onRefocusTerminal={refocusActiveTerminal}
         />
+
+        {sidebarOpen && (
+          <PanelResizer
+            side="left"
+            width={sidebarWidth}
+            minWidth={210}
+            maxWidth={Math.min(
+              440,
+              Math.max(
+                210,
+                viewportWidth -
+                  (browserState.open ? browserWidth : 0) -
+                  (commsOpen ? 356 : 0) -
+                  360
+              )
+            )}
+            defaultWidth={276}
+            label="调整左侧会话栏宽度"
+            onWidthChange={setSidebarWidth}
+            onDraggingChange={setSidebarResizing}
+          />
+        )}
 
         <Stage
           sessions={sessions}
           layout={layout}
+          sidebarOpen={sidebarOpen}
           activeSessionId={activeSessionId}
           searchSessionId={searchSessionId}
-          slotIds={slotIds}
+          visibleSessionIds={visibleSessionIds}
           presets={config.presets}
           fleets={config.fleets}
           proxy={config.proxy}
@@ -1117,6 +1406,9 @@ export default function App() {
             if (found?.workspace) setActiveGroup(found.workspace);
             fleetApi.markSessionRead(id).catch(() => {});
           }}
+          onSelectSession={selectSession}
+          onChangeLayout={changeLayout}
+          onToggleSidebar={() => setSidebarOpen((v) => !v)}
           onCloseSearch={() => setSearchSessionId(null)}
           onSetSlotSession={setSlotSession}
           onPinToSplit={pinToSplit}
@@ -1125,14 +1417,15 @@ export default function App() {
           onToggleSessionProxy={(s) => void toggleSessionProxy(s)}
           onRunProxyCheck={() => void runProxyCheck(config.proxy)}
           onDismissAttention={(sid) => void dismissAttention(sid)}
+          onHidePane={hidePane}
           onCloseSession={closeSession}
-          onResumeSession={(id, extraArgs, useProxy) =>
-            void resumeSession(id, extraArgs, useProxy)
+          onResumeSession={(id, extraArgs, useProxy, continueSession) =>
+            void resumeSession(id, extraArgs, useProxy, continueSession)
           }
           onRelaunchSession={(id, useProxy) => void relaunchSession(id, useProxy)}
           onQuickLaunchPreset={(preset, useProxy) => void quickLaunchPreset(preset, useProxy)}
           onLaunchFleet={(fleet, useProxy) => void launchFleet(fleet, undefined, useProxy)}
-          onOpenLauncher={(tab) => setLauncherState({ open: true, tab })}
+          onOpenLauncher={openLauncherOrSettings}
           onOpenQuickSend={(targetName) => {
             setCommsTarget((prev) => ({ name: targetName, seq: prev.seq + 1 }));
             setCommsOpen(true);
@@ -1140,6 +1433,7 @@ export default function App() {
           onPeekSession={handlePeek}
           onEnterFocus={(id) => {
             setActiveSessionId(id);
+            setSlotIds((prev) => [id, ...prev.filter((x) => x !== id)].slice(0, 4));
             setLayout('focus');
             fleetApi.markSessionRead(id).catch(() => {});
             requestAnimationFrame(() => terminalRegistry.focus(id));
@@ -1147,10 +1441,36 @@ export default function App() {
           onNotify={showToast}
         />
 
+        {browserState.open && (
+          <PanelResizer
+            side="right"
+            width={browserWidth}
+            minWidth={360}
+            maxWidth={Math.min(
+              980,
+              Math.max(
+                360,
+                viewportWidth -
+                  (sidebarOpen ? sidebarWidth : 0) -
+                  (commsOpen ? 356 : 0) -
+                  360
+              )
+            )}
+            defaultWidth={560}
+            label="调整右侧内置浏览器宽度"
+            onWidthChange={setBrowserWidth}
+            onDraggingChange={setBrowserResizing}
+          />
+        )}
+
         <BrowserPanel
           open={browserState.open}
+          width={browserWidth}
+          resizing={browserResizing}
           state={browserState}
-          overlayOccluded={paletteOpen || launcherState.open || Boolean(peekData)}
+          overlayOccluded={
+            paletteOpen || launcherState.open || settingsState.open || Boolean(peekData)
+          }
           proxy={config.proxy}
           onStateChange={setBrowserState}
           onClose={() => {
@@ -1184,6 +1504,7 @@ export default function App() {
         activeSessionId={activeSessionId}
         presets={config.presets}
         fleets={config.fleets}
+        availableShells={availableShells}
         onClose={() => {
           setPaletteOpen(false);
           refocusActiveTerminal();
@@ -1191,7 +1512,7 @@ export default function App() {
         onSelectSession={selectSession}
         onJumpAttention={jumpAttention}
         onQuickLaunchPreset={(p, useProxy) => void quickLaunchPreset(p, useProxy)}
-        onQuickNewShell={(useProxy) => void quickNewShell(useProxy)}
+        onQuickNewShell={(useProxy, shell) => void quickNewShell(useProxy, shell)}
         onPromoteActiveToPreset={(p) => {
           if (activeSessionId) {
             void promoteSession(activeSessionId, {
@@ -1204,34 +1525,55 @@ export default function App() {
           }
         }}
         onLaunchFleet={(f) => void launchFleet(f)}
-        onChangeLayout={setLayout}
+        onChangeLayout={changeLayout}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onToggleComms={() => setCommsOpen((v) => !v)}
         onToggleSearch={() => {
           if (activeSessionId) setSearchSessionId(activeSessionId);
         }}
-        onOpenProxySettings={() => setLauncherState({ open: true, tab: 'proxy' })}
+        onOpenSettings={(sec) => openSettings(sec ?? 'general')}
+        onOpenProxySettings={() => openSettings('proxy')}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onCloseExited={() => void closeExitedSessions()}
       />
 
-      {/* macOS Sheet Modal */}
+      {/* Focused Launcher Modal (New Agent | Fleet) */}
       <LaunchModal
         open={launcherState.open}
         initialTab={launcherState.tab}
         defaultWorkspace={activeGroup}
         config={config}
-        availableClis={availableClis}
-        proxyCheck={proxyCheck}
-        checkingProxy={checkingProxy}
+        availableShells={availableShells}
         onClose={() => {
           setLauncherState((prev) => ({ ...prev, open: false }));
           refocusActiveTerminal();
         }}
+        onOpenSettings={(sec) => openSettings(sec ?? 'general')}
         onSpawnSingle={spawnSingle}
         onLaunchFleet={launchFleet}
         onSaveConfig={saveConfig}
+      />
+
+      {/* Unified Settings Center (General & Storage | Terminal | Agent Presets | Network Proxy) */}
+      <SettingsModal
+        open={settingsState.open}
+        initialSection={settingsState.section}
+        isMac={isMac}
+        theme={theme}
+        config={config}
+        availableClis={availableClis}
+        availableShells={availableShells}
+        proxyCheck={proxyCheck}
+        checkingProxy={checkingProxy}
+        onClose={() => {
+          setSettingsState((prev) => ({ ...prev, open: false }));
+          refocusActiveTerminal();
+        }}
+        onChangeTheme={setTheme}
+        onSaveConfig={saveConfig}
+        onSetDefaultShell={setDefaultShell}
         onRunProxyCheck={runProxyCheck}
+        onNotify={showToast}
       />
 
       {/* Quick Look / Peek Sheet */}

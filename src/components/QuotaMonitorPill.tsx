@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Clock, Gauge, Loader2, RefreshCw } from 'lucide-react';
 import { fleetApi, isTauriRuntime } from '../api';
 import { usePresence } from '../hooks/usePresence';
-import { AGENT_META, type AgentQuotaProvider, type AgentQuotaReport } from '../types';
+import type { AgentQuotaProvider, AgentQuotaReport } from '../types';
+import { AgentIconTile } from './AgentIcon';
 
 function formatTokens(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '0';
@@ -77,7 +78,7 @@ export const QuotaMonitorPill: React.FC = React.memo(() => {
     return () => window.clearInterval(timer);
   }, [open, fetchQuotas]);
 
-  // Close on click outside or Escape
+  // Close on click outside, Escape, or focus moving into embedded WebView
   useEffect(() => {
     if (!open) return;
     const onOutside = (e: MouseEvent) => {
@@ -88,11 +89,14 @@ export const QuotaMonitorPill: React.FC = React.memo(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
     };
+    const onBlur = () => setOpen(false);
     window.addEventListener('mousedown', onOutside);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('mousedown', onOutside);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', onBlur);
     };
   }, [open]);
 
@@ -126,7 +130,6 @@ export const QuotaMonitorPill: React.FC = React.memo(() => {
       : barColor(lowestRemaining);
 
   const renderProviderCard = (p: AgentQuotaProvider) => {
-    const meta = AGENT_META[p.kind];
     const u = p.usage;
     const cacheRate =
       u && u.today_input_tokens + u.today_cache_read_tokens > 0
@@ -147,12 +150,13 @@ export const QuotaMonitorPill: React.FC = React.memo(() => {
         {/* Card Header */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <span
-              className="px-1.5 py-[1px] rounded-md text-[9.5px] sf-mono font-semibold shrink-0"
-              style={{ background: meta.tint, color: meta.hex }}
-            >
-              {meta.short}
-            </span>
+            <AgentIconTile
+              kind={p.kind}
+              tileSize={24}
+              iconSize={15}
+              rounded="rounded-lg"
+              title={p.name}
+            />
             <span
               className="text-[12.5px] font-semibold truncate"
               style={{ color: 'var(--hig-label-primary)' }}
@@ -349,7 +353,9 @@ export const QuotaMonitorPill: React.FC = React.memo(() => {
       {presence.mounted && (
         <div
           data-state={presence.state}
-          className="hig-popover absolute right-0 top-10 z-50 w-[390px] max-h-[78vh] rounded-2xl hig-overlay-surface flex flex-col overflow-hidden"
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{ transformOrigin: 'top left' }}
+          className="hig-popover absolute left-0 top-10 z-50 w-[390px] max-h-[78vh] rounded-2xl hig-overlay-surface flex flex-col overflow-hidden"
         >
           {/* Popover Header */}
           <div

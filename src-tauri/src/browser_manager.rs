@@ -3,9 +3,10 @@ use crate::config;
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use fleet_core::{
-    AppConfig, BrowserActionResult, BrowserConsoleEntry, BrowserCookie, BrowserEngine,
-    BrowserImportResult, BrowserOriginStorage, BrowserProfile, BrowserRect,
-    BrowserSnapshotResult, BrowserStateSummary, BrowserStorageState, BrowserTab,
+    AppConfig, BrowserActionResult, BrowserActivityEvent, BrowserConsoleEntry, BrowserCookie,
+    BrowserEngine, BrowserImportResult, BrowserOriginStorage, BrowserProfile, BrowserRect,
+    BrowserSnapshotResult, BrowserStateSummary, BrowserStorageInfo, BrowserStorageMigrationResult,
+    BrowserStorageState, BrowserTab, BrowserViewportSlot,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Value};
@@ -19,16 +20,233 @@ use tauri::webview::{Cookie, PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Url, WebviewUrl};
 use uuid::Uuid;
 
-/// Injected into every Native WebView on page load AND lazily injected into Chrome CDP pages.
+/// Injected into every Native WebView on page load.
 /// Exposes `window.__fleetBrowser` for compact accessibility/DOM snapshots (`@e1`, `@e2`, ...),
-/// React/Vue-safe filling, clicks, scrolling, console ring buffer, and localStorage export/import.
-pub const AGENT_BRIDGE_JS: &str = r#"
+/// React/Vue-safe filling, clicks, scrolling, console ring buffer, localStorage export/import,
+/// AND a Shadow-DOM Orca-style Agent visual cursor / click ripple / typing highlight overlay.
+pub const AGENT_BRIDGE_JS: &str = r##"
 (function() {
-  if (window.__fleetBrowser && window.__fleetBrowser.__v === 2) return true;
+  if (window.__fleetBrowser && window.__fleetBrowser.__v === 3) return true;
 
   const MAX_LOGS = 200;
   const logs = [];
   const refs = new Map();
+
+  // -------------------------------------------------------------------------
+  // Orca-Style Visual Agent Telemetry Overlay (Shadow DOM, zero DOM pollution)
+  // -------------------------------------------------------------------------
+  let overlayState = null;
+
+  function ensureOverlay() {
+    try {
+      if (overlayState && overlayState.host && overlayState.host.isConnected) {
+        return overlayState;
+      }
+      const parent = document.documentElement || document.body;
+      if (!parent) return null;
+
+      const existing = document.getElementById('__fleet-agent-overlay');
+      if (existing) existing.remove();
+
+      const host = document.createElement('div');
+      host.id = '__fleet-agent-overlay';
+      host.setAttribute('data-fleet-internal', '1');
+      host.style.cssText =
+        'position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;' +
+        'pointer-events:none!important;z-index:2147483647!important;overflow:hidden!important;' +
+        'margin:0!important;padding:0!important;border:0!important;background:transparent!important;';
+
+      const shadow = host.attachShadow({ mode: 'open' });
+      const style = document.createElement('style');
+      style.textContent = `
+        :host { all: initial; }
+        .wrap { position: fixed; inset: 0; pointer-events: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+        .hl {
+          position: fixed; left: 0; top: 0; width: 0; height: 0; border-radius: 8px;
+          opacity: 0; pointer-events: none; box-sizing: border-box;
+          transition: opacity 220ms ease, left 180ms cubic-bezier(.22,1,.36,1), top 180ms cubic-bezier(.22,1,.36,1), width 180ms cubic-bezier(.22,1,.36,1), height 180ms cubic-bezier(.22,1,.36,1);
+        }
+        .hl.click {
+          border: 2px solid #0a84ff;
+          background: rgba(10, 132, 255, 0.14);
+          box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.22), 0 6px 20px rgba(10, 132, 255, 0.24);
+        }
+        .hl.input {
+          border: 2px solid #30d158;
+          background: rgba(48, 209, 88, 0.13);
+          box-shadow: 0 0 0 3px rgba(48, 209, 88, 0.22), 0 6px 20px rgba(48, 209, 88, 0.24);
+        }
+        .cursor {
+          position: fixed; left: 0; top: 0; opacity: 0; pointer-events: none;
+          transform: translate3d(-100px, -100px, 0);
+          transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+          will-change: transform, opacity;
+        }
+        .cursor svg {
+          display: block; width: 24px; height: 24px;
+          filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.38));
+        }
+        .badge {
+          position: absolute; left: 18px; top: 18px;
+          display: inline-flex; align-items: center; gap: 6px;
+          max-width: 240px; padding: 4px 10px; border-radius: 999px;
+          background: rgba(17, 24, 39, 0.92); color: #f8fafc;
+          border: 1px solid rgba(255, 255, 255, 0.18);
+          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+          font-size: 11.5px; font-weight: 600; line-height: 1.3;
+          white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .badge.flip-left { left: auto; right: 14px; }
+        .badge.flip-top { top: auto; bottom: 20px; }
+        .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: #0a84ff; }
+        .dot.input { background: #30d158; }
+        .dot.key { background: #ff9f0a; }
+        .dot.scroll { background: #bf5af2; }
+        .ripple {
+          position: fixed; width: 12px; height: 12px; margin-left: -6px; margin-top: -6px;
+          border-radius: 50%; border: 2.5px solid #0a84ff; background: rgba(10, 132, 255, 0.25);
+          pointer-events: none; animation: fleetRipple 560ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+        @keyframes fleetRipple {
+          0% { transform: scale(0.6); opacity: 0.95; }
+          100% { transform: scale(3.8); opacity: 0; }
+        }
+        .hud {
+          position: fixed; right: 12px; top: 12px;
+          display: inline-flex; align-items: center; gap: 6px;
+          padding: 5px 11px; border-radius: 999px;
+          background: rgba(17, 24, 39, 0.88); color: #f8fafc;
+          border: 1px solid rgba(10, 132, 255, 0.45);
+          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+          font-size: 11px; font-weight: 600; opacity: 0;
+          transform: translateY(-6px);
+          transition: opacity 200ms ease, transform 200ms ease;
+        }
+        .hud.show { opacity: 1; transform: translateY(0); }
+        .hud-dot {
+          width: 7px; height: 7px; border-radius: 50%; background: #0a84ff;
+          box-shadow: 0 0 8px #0a84ff;
+        }
+      `;
+
+      const wrap = document.createElement('div');
+      wrap.className = 'wrap';
+
+      const hl = document.createElement('div');
+      hl.className = 'hl click';
+
+      const cursor = document.createElement('div');
+      cursor.className = 'cursor';
+      cursor.innerHTML =
+        '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">' +
+        '<path d="M4.5 3.2L19.4 10.6C20.2 11 20 12.2 19.1 12.4L13.1 13.7L10.3 19.2C9.9 20 8.7 19.8 8.5 18.9L4.5 3.2Z" ' +
+        'fill="#0a84ff" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/></svg>';
+
+      const badge = document.createElement('div');
+      badge.className = 'badge';
+      const dot = document.createElement('span');
+      dot.className = 'dot';
+      const badgeText = document.createElement('span');
+      badge.appendChild(dot);
+      badge.appendChild(badgeText);
+      cursor.appendChild(badge);
+
+      const hud = document.createElement('div');
+      hud.className = 'hud';
+      const hudDot = document.createElement('span');
+      hudDot.className = 'hud-dot';
+      const hudText = document.createElement('span');
+      hud.appendChild(hudDot);
+      hud.appendChild(hudText);
+
+      wrap.appendChild(hl);
+      wrap.appendChild(cursor);
+      wrap.appendChild(hud);
+      shadow.appendChild(style);
+      shadow.appendChild(wrap);
+      parent.appendChild(host);
+
+      overlayState = {
+        host,
+        wrap,
+        hl,
+        cursor,
+        badge,
+        dot,
+        badgeText,
+        hud,
+        hudText,
+        lastX: Math.round(window.innerWidth * 0.5),
+        lastY: Math.round(window.innerHeight * 0.35),
+        hideCursorTimer: null,
+        hideHlTimer: null,
+        hideHudTimer: null,
+      };
+      return overlayState;
+    } catch {
+      return null;
+    }
+  }
+
+  function showAgentVisual(opts) {
+    const ov = ensureOverlay();
+    if (!ov) return;
+    const vw = window.innerWidth || 800;
+    const vh = window.innerHeight || 600;
+    const x = Math.max(8, Math.min(vw - 8, Number.isFinite(opts.x) ? opts.x : ov.lastX));
+    const y = Math.max(8, Math.min(vh - 8, Number.isFinite(opts.y) ? opts.y : ov.lastY));
+    ov.lastX = x;
+    ov.lastY = y;
+
+    const kind = opts.kind || 'click';
+    ov.dot.className = 'dot ' + kind;
+    ov.badgeText.textContent = String(opts.label || 'Agent 操作').slice(0, 48);
+    ov.badge.classList.toggle('flip-left', x > vw - 220);
+    ov.badge.classList.toggle('flip-top', y > vh - 72);
+
+    ov.cursor.style.opacity = '1';
+    ov.cursor.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+
+    if (ov.hideCursorTimer) clearTimeout(ov.hideCursorTimer);
+    ov.hideCursorTimer = setTimeout(() => {
+      if (ov.cursor) ov.cursor.style.opacity = '0';
+    }, 5000);
+
+    if (opts.rect && opts.rect.width > 0 && opts.rect.height > 0) {
+      const pad = 4;
+      ov.hl.className = 'hl ' + (kind === 'input' ? 'input' : 'click');
+      ov.hl.style.left = Math.max(0, opts.rect.left - pad) + 'px';
+      ov.hl.style.top = Math.max(0, opts.rect.top - pad) + 'px';
+      ov.hl.style.width = (opts.rect.width + pad * 2) + 'px';
+      ov.hl.style.height = (opts.rect.height + pad * 2) + 'px';
+      ov.hl.style.opacity = '1';
+      if (ov.hideHlTimer) clearTimeout(ov.hideHlTimer);
+      ov.hideHlTimer = setTimeout(() => {
+        if (ov.hl) ov.hl.style.opacity = '0';
+      }, kind === 'input' ? 2400 : 1600);
+    }
+
+    if (opts.ripple) {
+      const r = document.createElement('div');
+      r.className = 'ripple';
+      r.style.left = Math.round(x) + 'px';
+      r.style.top = Math.round(y) + 'px';
+      r.addEventListener('animationend', () => r.remove());
+      ov.wrap.appendChild(r);
+      setTimeout(() => r.remove(), 700);
+    }
+  }
+
+  function showHudToast(text) {
+    const ov = ensureOverlay();
+    if (!ov) return;
+    ov.hudText.textContent = String(text || '').slice(0, 60);
+    ov.hud.classList.add('show');
+    if (ov.hideHudTimer) clearTimeout(ov.hideHudTimer);
+    ov.hideHudTimer = setTimeout(() => {
+      if (ov.hud) ov.hud.classList.remove('show');
+    }, 2000);
+  }
 
   const origConsole = {
     log: console.log.bind(console),
@@ -188,6 +406,10 @@ pub const AGENT_BRIDGE_JS: &str = r#"
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
     let node = walker.currentNode;
     while (node && counter < maxElements) {
+      if (node.nodeType === 1 && node.getAttribute && node.getAttribute('data-fleet-internal') === '1') {
+        node = walker.nextNode();
+        continue;
+      }
       if (node.nodeType === 1 && isVisible(node)) {
         const tag = node.tagName.toLowerCase();
         if (!['script', 'style', 'noscript', 'svg', 'path'].includes(tag)) {
@@ -236,6 +458,8 @@ pub const AGENT_BRIDGE_JS: &str = r#"
       if (bodyText) lines.push(bodyText);
     }
 
+    showHudToast(`Agent 正在读取页面 (${counter} 个可交互元素)`);
+
     return {
       url: location.href,
       title: document.title || '',
@@ -250,6 +474,17 @@ pub const AGENT_BRIDGE_JS: &str = r#"
     if (!el) return { ok: false, error: 'Element not found: ' + target };
     el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const lbl = labelFor(el) || String(target);
+    showAgentVisual({
+      kind: 'click',
+      x: cx,
+      y: cy,
+      rect,
+      ripple: true,
+      label: '点击 · ' + lbl.slice(0, 26),
+    });
     try { el.focus(); } catch {}
     ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach((type) => {
       try {
@@ -257,8 +492,8 @@ pub const AGENT_BRIDGE_JS: &str = r#"
           bubbles: true,
           cancelable: true,
           view: window,
-          clientX: rect.left + rect.width / 2,
-          clientY: rect.top + rect.height / 2,
+          clientX: cx,
+          clientY: cy,
         }));
       } catch {}
     });
@@ -269,7 +504,8 @@ pub const AGENT_BRIDGE_JS: &str = r#"
       ok: true,
       url: location.href,
       title: document.title || '',
-      rect: { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
+      label: lbl,
+      rect: { x: cx, y: cy },
     };
   }
 
@@ -287,13 +523,21 @@ pub const AGENT_BRIDGE_JS: &str = r#"
     };
   }
 
-  function fill(target, value) {
-    const el = resolveTarget(target);
-    if (!el) return { ok: false, error: 'Element not found: ' + target };
+  function applyValueToElement(el, strVal, badgePrefix) {
     el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-    try { el.focus(); } catch {}
-    const strVal = String(value == null ? '' : value);
+    const rect = el.getBoundingClientRect();
     const tag = el.tagName.toLowerCase();
+    const isPw = tag === 'input' && (el.getAttribute('type') || '').toLowerCase() === 'password';
+    const preview = isPw ? '••••••' : strVal.slice(0, 24);
+    showAgentVisual({
+      kind: 'input',
+      x: rect.left + Math.min(rect.width * 0.5, 48),
+      y: rect.top + rect.height / 2,
+      rect,
+      ripple: false,
+      label: (badgePrefix || '输入') + ' · "' + preview + '"',
+    });
+    try { el.focus(); } catch {}
 
     if (el.isContentEditable) {
       el.textContent = strVal;
@@ -321,6 +565,13 @@ pub const AGENT_BRIDGE_JS: &str = r#"
     return { ok: true, url: location.href, title: document.title || '' };
   }
 
+  function fill(target, value) {
+    const el = resolveTarget(target);
+    if (!el) return { ok: false, error: 'Element not found: ' + target };
+    const strVal = String(value == null ? '' : value);
+    return applyValueToElement(el, strVal, '输入');
+  }
+
   function typeText(text) {
     const el = document.activeElement;
     if (!el || el === document.body) {
@@ -328,15 +579,31 @@ pub const AGENT_BRIDGE_JS: &str = r#"
     }
     const str = String(text || '');
     if (el.isContentEditable) {
+      const rect = el.getBoundingClientRect();
+      showAgentVisual({
+        kind: 'input',
+        x: rect.left + Math.min(rect.width * 0.5, 48),
+        y: rect.top + rect.height / 2,
+        rect,
+        label: '键入 · "' + str.slice(0, 24) + '"',
+      });
       document.execCommand('insertText', false, str);
       return { ok: true, url: location.href, title: document.title || '' };
     }
     const current = el.value || '';
-    return fill(el.id ? '#' + CSS.escape(el.id) : null, current + str);
+    return applyValueToElement(el, current + str, '键入');
   }
 
   function pressKey(key) {
     const el = document.activeElement || document.body;
+    const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    showAgentVisual({
+      kind: 'key',
+      x: rect && rect.width > 0 ? rect.left + rect.width / 2 : undefined,
+      y: rect && rect.height > 0 ? rect.top + rect.height / 2 : undefined,
+      rect: rect && rect.width > 0 && el !== document.body ? rect : null,
+      label: '按键 · ' + String(key),
+    });
     const opts = { key: key, code: key, bubbles: true, cancelable: true };
     el.dispatchEvent(new KeyboardEvent('keydown', opts));
     el.dispatchEvent(new KeyboardEvent('keypress', opts));
@@ -350,6 +617,13 @@ pub const AGENT_BRIDGE_JS: &str = r#"
   function scroll(direction, amount) {
     const dy = Number(amount || Math.round(window.innerHeight * 0.8));
     const dir = String(direction || 'down').toLowerCase();
+    const dirLabel = dir === 'up' ? '向上' : dir === 'top' ? '回到顶部' : dir === 'bottom' ? '直达底部' : '向下';
+    showAgentVisual({
+      kind: 'scroll',
+      x: Math.round((window.innerWidth || 800) * 0.5),
+      y: Math.round((window.innerHeight || 600) * 0.5),
+      label: '滚动 · ' + dirLabel,
+    });
     if (dir === 'up') window.scrollBy(0, -dy);
     else if (dir === 'top') window.scrollTo(0, 0);
     else if (dir === 'bottom') window.scrollTo(0, document.body.scrollHeight);
@@ -416,7 +690,7 @@ pub const AGENT_BRIDGE_JS: &str = r#"
   }
 
   window.__fleetBrowser = {
-    __v: 2,
+    __v: 3,
     snapshot,
     click,
     getCenter,
@@ -432,7 +706,7 @@ pub const AGENT_BRIDGE_JS: &str = r#"
   };
   return true;
 })();
-"#;
+"##;
 
 struct ManagedChrome {
     child: Option<Child>,
@@ -451,6 +725,7 @@ struct BrowserInner {
     tabs: Vec<BrowserTab>,
     profiles: Vec<BrowserProfile>,
     viewport_rect: BrowserRect,
+    viewport_slots: Vec<BrowserViewportSlot>,
     viewport_visible: bool,
     chrome: Option<ManagedChrome>,
 }
@@ -471,6 +746,7 @@ impl BrowserManager {
             .map(|p| p.id.clone())
             .unwrap_or_else(|| "default".to_string());
 
+        let initial_use_proxy = config.read().browser_use_proxy;
         Self {
             app: RwLock::new(None),
             config,
@@ -479,10 +755,11 @@ impl BrowserManager {
                 engine: BrowserEngine::Native,
                 active_tab_id: None,
                 active_profile_id,
-                use_proxy: false,
+                use_proxy: initial_use_proxy,
                 tabs: Vec::new(),
                 profiles,
                 viewport_rect: BrowserRect::default(),
+                viewport_slots: Vec::new(),
                 viewport_visible: false,
                 chrome: None,
             }),
@@ -497,13 +774,27 @@ impl BrowserManager {
 
     pub fn get_state(&self) -> BrowserStateSummary {
         let g = self.inner.read();
+        let effective_default_dir = config::effective_browser_data_dir(&self.config.read())
+            .to_string_lossy()
+            .to_string();
+        let profiles: Vec<BrowserProfile> = g
+            .profiles
+            .iter()
+            .cloned()
+            .map(|mut p| {
+                if p.id == "default" {
+                    p.data_dir = effective_default_dir.clone();
+                }
+                p
+            })
+            .collect();
         BrowserStateSummary {
             open: g.open,
             engine: g.engine,
             active_tab_id: g.active_tab_id.clone(),
             active_profile_id: g.active_profile_id.clone(),
             tabs: g.tabs.clone(),
-            profiles: g.profiles.clone(),
+            profiles,
             cdp_connected: g.chrome.is_some(),
             cdp_port: g.chrome.as_ref().map(|c| c.port),
             cdp_browser_name: g.chrome.as_ref().map(|c| c.browser_name.clone()),
@@ -511,10 +802,36 @@ impl BrowserManager {
         }
     }
 
+    fn resolve_profile_dir(&self, profile_id: &str) -> PathBuf {
+        if profile_id == "default" {
+            config::effective_browser_data_dir(&self.config.read())
+        } else {
+            profile_data_dir(profile_id)
+        }
+    }
+
+    fn resolve_profile_state_file(&self, profile_id: &str) -> PathBuf {
+        self.resolve_profile_dir(profile_id).join("state.json")
+    }
+
     fn emit_state(&self) {
         if let Some(app) = self.app.read().clone() {
             let summary = self.get_state();
             let _ = app.emit("fleet://browser-state", summary);
+        }
+    }
+
+    fn emit_activity(&self, tab_id: &str, action: &str, detail: impl Into<String>) {
+        if let Some(app) = self.app.read().clone() {
+            let _ = app.emit(
+                "fleet://browser-activity",
+                BrowserActivityEvent {
+                    tab_id: tab_id.to_string(),
+                    action: action.to_string(),
+                    detail: detail.into(),
+                    timestamp: Utc::now().timestamp_millis(),
+                },
+            );
         }
     }
 
@@ -536,7 +853,213 @@ impl BrowserManager {
 
     pub fn set_use_proxy(&self, use_proxy: bool) {
         self.inner.write().use_proxy = use_proxy;
+        let updated_cfg = {
+            let mut cfg = self.config.write();
+            if cfg.browser_use_proxy != use_proxy {
+                cfg.browser_use_proxy = use_proxy;
+                let _ = config::save_config(&cfg);
+                Some(cfg.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(cfg) = updated_cfg {
+            if let Some(app) = self.app.read().clone() {
+                let _ = app.emit("fleet://config-update", cfg);
+            }
+        }
         self.emit_state();
+    }
+
+    pub fn sync_use_proxy_from_config(&self, use_proxy: bool) {
+        let changed = {
+            let mut g = self.inner.write();
+            if g.use_proxy != use_proxy {
+                g.use_proxy = use_proxy;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.emit_state();
+        }
+    }
+
+    pub fn get_storage_info(&self) -> BrowserStorageInfo {
+        let cfg = self.config.read().clone();
+        let default_dir = config::default_browser_data_dir();
+        let effective_dir = config::effective_browser_data_dir(&cfg);
+        let is_custom = cfg
+            .browser_data_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+        let open_tabs = self
+            .inner
+            .read()
+            .tabs
+            .iter()
+            .filter(|t| t.engine == BrowserEngine::Native)
+            .count();
+        BrowserStorageInfo {
+            config_dir: config::config_dir().to_string_lossy().to_string(),
+            browser_data_dir: effective_dir.to_string_lossy().to_string(),
+            default_browser_data_dir: default_dir.to_string_lossy().to_string(),
+            is_custom_browser_dir: is_custom,
+            browser_data_bytes: config::dir_size_bytes(&effective_dir),
+            browser_open_tab_count: open_tabs,
+        }
+    }
+
+    /// Safely migrates existing embedded browser data (WebView2/WKWebView user data, Cookies & login state)
+    /// into a new custom directory (or back to the default directory when `target_dir` is None/empty).
+    pub async fn migrate_browser_data_dir(
+        &self,
+        target_dir: Option<String>,
+    ) -> Result<BrowserStorageMigrationResult> {
+        let default_dir = config::default_browser_data_dir();
+        let normalized_target = target_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| config::expand_path_tilde(s))
+            .filter(|p| p != &default_dir);
+
+        let old_dir = config::effective_browser_data_dir(&self.config.read());
+        let new_dir = normalized_target.clone().unwrap_or_else(|| default_dir.clone());
+
+        if paths_equal(&old_dir, &new_dir) {
+            return Ok(BrowserStorageMigrationResult {
+                old_dir: old_dir.to_string_lossy().to_string(),
+                new_dir: new_dir.to_string_lossy().to_string(),
+                files_copied: 0,
+                bytes_copied: 0,
+                tabs_reopened: 0,
+            });
+        }
+
+        if new_dir.starts_with(&old_dir) || old_dir.starts_with(&new_dir) {
+            return Err(anyhow!(
+                "目标目录不能与当前浏览器数据目录互相嵌套，请选择一个独立文件夹"
+            ));
+        }
+
+        // Snapshot open tabs and close native WebViews briefly so WebView2 releases SQLite/Cookie locks
+        let (saved_tabs, was_open) = self.suspend_native_tabs_for_storage_op();
+        if !saved_tabs.is_empty() {
+            tokio::time::sleep(Duration::from_millis(450)).await;
+        }
+
+        let old_clone = old_dir.clone();
+        let new_clone = new_dir.clone();
+        let (files_copied, bytes_copied) = tokio::task::spawn_blocking(move || -> Result<(usize, u64)> {
+            std::fs::create_dir_all(&new_clone)?;
+            if old_clone.exists() {
+                copy_browser_data_dir(&old_clone, &new_clone)
+            } else {
+                Ok((0, 0))
+            }
+        })
+        .await
+        .map_err(|e| anyhow!("Migration task failed: {}", e))??;
+
+        let updated_cfg = {
+            let mut cfg = self.config.write();
+            cfg.browser_data_dir = normalized_target.map(|p| p.to_string_lossy().to_string());
+            config::save_config(&cfg)?;
+            cfg.clone()
+        };
+        if let Some(app) = self.app.read().clone() {
+            let _ = app.emit("fleet://config-update", updated_cfg);
+        }
+
+        let reopened = self.restore_suspended_native_tabs(&saved_tabs, was_open);
+        self.emit_state();
+
+        Ok(BrowserStorageMigrationResult {
+            old_dir: old_dir.to_string_lossy().to_string(),
+            new_dir: new_dir.to_string_lossy().to_string(),
+            files_copied,
+            bytes_copied,
+            tabs_reopened: reopened,
+        })
+    }
+
+    /// Clears persisted Cookies, login sessions & WebView cache inside the active browser data directory.
+    pub async fn clear_browser_data(&self) -> Result<u64> {
+        let target_dir = config::effective_browser_data_dir(&self.config.read());
+        let (saved_tabs, was_open) = self.suspend_native_tabs_for_storage_op();
+        if !saved_tabs.is_empty() {
+            tokio::time::sleep(Duration::from_millis(450)).await;
+        }
+
+        let dir_clone = target_dir.clone();
+        let freed = tokio::task::spawn_blocking(move || -> Result<u64> {
+            let mut total_freed = 0u64;
+            let wv_dir = dir_clone.join("webview-data");
+            if wv_dir.exists() {
+                total_freed = total_freed.saturating_add(config::dir_size_bytes(&wv_dir));
+                let _ = std::fs::remove_dir_all(&wv_dir);
+            }
+            let state_file = dir_clone.join("state.json");
+            if state_file.exists() {
+                if let Ok(m) = std::fs::metadata(&state_file) {
+                    total_freed = total_freed.saturating_add(m.len());
+                }
+                let _ = std::fs::remove_file(&state_file);
+            }
+            let _ = std::fs::create_dir_all(&wv_dir);
+            Ok(total_freed)
+        })
+        .await
+        .map_err(|e| anyhow!("Clear task failed: {}", e))??;
+
+        let _ = self.restore_suspended_native_tabs(&saved_tabs, was_open);
+        self.emit_state();
+        Ok(freed)
+    }
+
+    fn suspend_native_tabs_for_storage_op(&self) -> (Vec<(String, bool)>, bool) {
+        let (saved, labels, was_open) = {
+            let mut g = self.inner.write();
+            let active_id = g.active_tab_id.clone();
+            let mut saved = Vec::new();
+            let mut labels = Vec::new();
+            for t in &g.tabs {
+                if t.engine == BrowserEngine::Native {
+                    saved.push((t.url.clone(), active_id.as_deref() == Some(t.id.as_str())));
+                    labels.push(webview_label(&t.id));
+                }
+            }
+            g.tabs.retain(|t| t.engine != BrowserEngine::Native);
+            g.active_tab_id = None;
+            g.viewport_slots.clear();
+            (saved, labels, g.open)
+        };
+        if let Some(app) = self.app.read().clone() {
+            for label in labels {
+                if let Some(wv) = app.get_webview(&label) {
+                    let _ = wv.hide();
+                    let _ = wv.close();
+                }
+            }
+        }
+        (saved, was_open)
+    }
+
+    fn restore_suspended_native_tabs(&self, saved: &[(String, bool)], was_open: bool) -> usize {
+        let mut reopened = 0usize;
+        for (url, was_active) in saved {
+            if self.create_native_tab(url, "default", *was_active).is_ok() {
+                reopened += 1;
+            }
+        }
+        if !was_open {
+            self.set_panel_open(false);
+        }
+        reopened
     }
 
     fn active_proxy_url(&self) -> Option<String> {
@@ -653,6 +1176,20 @@ impl BrowserManager {
         {
             let mut g = self.inner.write();
             g.viewport_rect = rect;
+            g.viewport_slots.clear();
+            g.viewport_visible = visible;
+        }
+        self.apply_native_visibility();
+    }
+
+    /// Synchronizes 1 or multiple simultaneous Native WebView viewport rectangles (e.g. Split Browser view).
+    pub fn sync_slots(&self, slots: Vec<BrowserViewportSlot>, visible: bool) {
+        {
+            let mut g = self.inner.write();
+            if let Some(first) = slots.first() {
+                g.viewport_rect = first.rect;
+            }
+            g.viewport_slots = slots;
             g.viewport_visible = visible;
         }
         self.apply_native_visibility();
@@ -681,7 +1218,7 @@ impl BrowserManager {
         let Some(app) = self.app.read().clone() else {
             return;
         };
-        let (open, engine, active_id, rect, visible, native_tab_ids) = {
+        let (open, engine, active_id, rect, slots, visible, native_tab_ids) = {
             let g = self.inner.read();
             let ids: Vec<String> = g
                 .tabs
@@ -694,21 +1231,32 @@ impl BrowserManager {
                 g.engine,
                 g.active_tab_id.clone(),
                 g.viewport_rect,
+                g.viewport_slots.clone(),
                 g.viewport_visible,
                 ids,
             )
         };
 
-        let can_show =
-            open && engine == BrowserEngine::Native && visible && rect.width >= 40.0 && rect.height >= 40.0;
+        let base_show = open && engine == BrowserEngine::Native && visible;
 
         for tid in native_tab_ids {
             let label = webview_label(&tid);
             if let Some(wv) = app.get_webview(&label) {
-                if can_show && active_id.as_deref() == Some(tid.as_str()) {
+                let target_rect = if !slots.is_empty() {
+                    slots
+                        .iter()
+                        .find(|s| s.tab_id == tid)
+                        .map(|s| s.rect)
+                } else if active_id.as_deref() == Some(tid.as_str()) {
+                    Some(rect)
+                } else {
+                    None
+                };
+
+                if let Some(r) = target_rect.filter(|r| base_show && r.width >= 40.0 && r.height >= 40.0) {
                     let bounds = Rect {
-                        position: LogicalPosition::new(rect.x, rect.y).into(),
-                        size: LogicalSize::new(rect.width, rect.height).into(),
+                        position: LogicalPosition::new(r.x, r.y).into(),
+                        size: LogicalSize::new(r.width, r.height).into(),
                     };
                     let _ = wv.set_bounds(bounds);
                     let _ = wv.show();
@@ -1031,7 +1579,7 @@ impl BrowserManager {
         let seq = self.next_tab_seq.fetch_add(1, Ordering::Relaxed);
         let tab_id = format!("tab_{}", seq);
         let label = webview_label(&tab_id);
-        let data_dir = profile_data_dir(profile_id).join("webview-data");
+        let data_dir = self.resolve_profile_dir(profile_id).join("webview-data");
         let _ = std::fs::create_dir_all(&data_dir);
         let profile_uuid = deterministic_profile_uuid(profile_id);
 
@@ -1100,7 +1648,7 @@ impl BrowserManager {
         }
 
         // Apply any previously imported profile cookies automatically
-        let saved_state_path = profile_state_file(profile_id);
+        let saved_state_path = self.resolve_profile_state_file(profile_id);
         if saved_state_path.exists() {
             if let Ok(raw) = std::fs::read_to_string(&saved_state_path) {
                 if let Ok(state) = parse_storage_state_json(&raw) {
@@ -1376,6 +1924,7 @@ impl BrowserManager {
         }
 
         let updated = self.resolve_tab(Some(&tab.id))?;
+        self.emit_activity(&tab.id, "navigate", format!("打开 {}", normalized));
         self.emit_state();
         Ok(updated)
     }
@@ -1460,6 +2009,11 @@ impl BrowserManager {
             .map(|s| s.to_string());
 
         self.update_tab_title(&tab.id, title.clone());
+        self.emit_activity(
+            &tab.id,
+            "snapshot",
+            format!("扫描页面（{} 个元素）", element_count),
+        );
         Ok(BrowserSnapshotResult {
             tab_id: tab.id,
             engine: tab.engine,
@@ -1521,6 +2075,14 @@ impl BrowserManager {
         let val = self.eval_json_in_tab(&tab, &expr).await?;
         let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
         let err = val.get("error").and_then(|v| v.as_str()).map(String::from);
+        if ok {
+            let lbl = val
+                .get("label")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(target);
+            self.emit_activity(&tab.id, "click", format!("点击 {}", lbl));
+        }
         Ok(self.make_action_result(&tab, ok, val, err))
     }
 
@@ -1539,6 +2101,10 @@ impl BrowserManager {
         let val = self.eval_json_in_tab(&tab, &expr).await?;
         let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
         let err = val.get("error").and_then(|v| v.as_str()).map(String::from);
+        if ok {
+            let preview: String = value.chars().take(24).collect();
+            self.emit_activity(&tab.id, "fill", format!("输入 \"{}\"", preview));
+        }
         Ok(self.make_action_result(&tab, ok, val, err))
     }
 
@@ -1560,6 +2126,10 @@ impl BrowserManager {
         let val = self.eval_json_in_tab(&tab, &expr).await?;
         let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
         let err = val.get("error").and_then(|v| v.as_str()).map(String::from);
+        if ok {
+            let preview: String = text.chars().take(24).collect();
+            self.emit_activity(&tab.id, "type", format!("键入 \"{}\"", preview));
+        }
         Ok(self.make_action_result(&tab, ok, val, err))
     }
 
@@ -1596,6 +2166,9 @@ impl BrowserManager {
         let val = self.eval_json_in_tab(&tab, &expr).await?;
         let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
         let err = val.get("error").and_then(|v| v.as_str()).map(String::from);
+        if ok {
+            self.emit_activity(&tab.id, "key", format!("按键 {}", key));
+        }
         Ok(self.make_action_result(&tab, ok, val, err))
     }
 
@@ -1612,6 +2185,13 @@ impl BrowserManager {
             amount.map(|a| a.to_string()).unwrap_or_else(|| "null".into())
         );
         let val = self.eval_json_in_tab(&tab, &expr).await?;
+        let dir_cn = match direction.to_ascii_lowercase().as_str() {
+            "up" => "向上滚动",
+            "top" => "回到顶部",
+            "bottom" => "滚到底部",
+            _ => "向下滚动",
+        };
+        self.emit_activity(&tab.id, "scroll", dir_cn);
         Ok(self.make_action_result(&tab, true, val, None))
     }
 
@@ -1791,8 +2371,8 @@ impl BrowserManager {
             return Err(anyhow!("Profile '{}' not found", pid));
         }
 
-        // Persist merged state into ~/.agent-fleet/browser-profiles/<pid>/state.json
-        let state_path = profile_state_file(&pid);
+        // Persist merged state into profile state.json
+        let state_path = self.resolve_profile_state_file(&pid);
         if let Some(parent) = state_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -2071,6 +2651,73 @@ pub fn profiles_root_dir() -> PathBuf {
 
 fn profile_data_dir(profile_id: &str) -> PathBuf {
     profiles_root_dir().join(profile_id)
+}
+
+fn paths_equal(a: &std::path::Path, b: &std::path::Path) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        a.to_string_lossy()
+            .trim_end_matches(&['\\', '/'][..])
+            .eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches(&['\\', '/'][..]))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        a == b
+    }
+}
+
+fn should_skip_migration_entry(name: &str) -> bool {
+    matches!(
+        name,
+        "LOCK"
+            | "SingletonLock"
+            | "SingletonCookie"
+            | "SingletonSocket"
+            | "Crashpad"
+            | "GPUCache"
+            | "GrShaderCache"
+            | "GraphiteDawnCache"
+            | "ShaderCache"
+            | "Code Cache"
+            | "DawnGraphiteCache"
+            | "DawnWebGPUCache"
+    )
+}
+
+fn copy_browser_data_dir(src: &std::path::Path, dst: &std::path::Path) -> Result<(usize, u64)> {
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    std::fs::create_dir_all(dst)?;
+    let Ok(entries) = std::fs::read_dir(src) else {
+        return Ok((0, 0));
+    };
+    for entry in entries.flatten() {
+        let name_os = entry.file_name();
+        let name = name_os.to_string_lossy();
+        if should_skip_migration_entry(&name) {
+            continue;
+        }
+        let src_path = entry.path();
+        let dst_path = dst.join(&name_os);
+        let Ok(meta) = std::fs::symlink_metadata(&src_path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            if let Ok((sub_f, sub_b)) = copy_browser_data_dir(&src_path, &dst_path) {
+                files += sub_f;
+                bytes = bytes.saturating_add(sub_b);
+            }
+        } else if meta.is_file() {
+            if let Ok(n) = std::fs::copy(&src_path, &dst_path) {
+                files += 1;
+                bytes = bytes.saturating_add(n);
+            }
+        }
+    }
+    Ok((files, bytes))
 }
 
 fn profile_state_file(profile_id: &str) -> PathBuf {

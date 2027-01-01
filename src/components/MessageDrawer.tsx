@@ -2,16 +2,22 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
+  Inbox,
   Info,
   Radio,
   Reply,
   Send,
+  Terminal,
+  User,
   X,
 } from 'lucide-react';
 import type { AgentMessage, DeliveryMode, SessionInfo } from '../types';
 import { usePresence } from '../hooks/usePresence';
+import { AgentIcon, AgentIconTile } from './AgentIcon';
 import { HigSwitch } from './HigControls';
 
 interface MessageDrawerProps {
@@ -55,6 +61,11 @@ export const MessageDrawer: React.FC<MessageDrawerProps> = React.memo(({
   const [whenIdle, setWhenIdle] = useState(false);
   const [sending, setSending] = useState(false);
   const [showTips, setShowTips] = useState(false);
+  const [openMenu, setOpenMenu] = useState<'from' | 'target' | 'mode' | null>(null);
+  const fromMenuPresence = usePresence(openMenu === 'from', 150);
+  const targetMenuPresence = usePresence(openMenu === 'target', 150);
+  const modeMenuPresence = usePresence(openMenu === 'mode', 150);
+  const composerControlsRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -86,18 +97,46 @@ export const MessageDrawer: React.FC<MessageDrawerProps> = React.memo(({
   }, [lastMessageId, open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setOpenMenu(null);
+      return;
+    }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && document.activeElement === inputRef.current) {
-        onClose();
+      if (e.key === 'Escape') {
+        if (openMenu) {
+          e.preventDefault();
+          e.stopPropagation();
+          setOpenMenu(null);
+          return;
+        }
+        if (document.activeElement === inputRef.current) {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, openMenu, onClose]);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const onOutside = (e: MouseEvent) => {
+      if (
+        composerControlsRef.current &&
+        !composerControlsRef.current.contains(e.target as Node)
+      ) {
+        setOpenMenu(null);
+      }
+    };
+    window.addEventListener('mousedown', onOutside);
+    return () => window.removeEventListener('mousedown', onOutside);
+  }, [openMenu]);
 
   const liveSessions = sessions.filter((s) => s.status !== 'exited');
   const liveIdSet = new Set(sessions.map((s) => s.id));
+  const selectedSender = fromId === 'human' ? null : liveSessions.find((s) => s.id === fromId) ?? null;
+  const selectedTargetSession =
+    target === '*' ? null : liveSessions.find((s) => s.name === target) ?? null;
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -243,12 +282,13 @@ export const MessageDrawer: React.FC<MessageDrawerProps> = React.memo(({
                         setTarget(s.name);
                         inputRef.current?.focus();
                       }}
-                      className="px-2 py-0.5 sf-mono cursor-pointer"
+                      className="px-2 py-0.5 sf-mono inline-flex items-center gap-1 cursor-pointer"
                       style={{
                         color: selected ? 'var(--hig-blue)' : 'var(--hig-label-primary)',
                       }}
                     >
-                      @{s.name}
+                      <AgentIcon kind={s.kind} size={11} />
+                      <span>@{s.name}</span>
                     </button>
                     <button
                       onClick={() =>
@@ -421,43 +461,377 @@ export const MessageDrawer: React.FC<MessageDrawerProps> = React.memo(({
             background: 'var(--hig-row-hover)',
           }}
         >
-          <div className="grid grid-cols-12 gap-1.5">
-            <select
-              value={fromId}
-              onChange={(e) => setFromId(e.target.value)}
+          <div ref={composerControlsRef} className="relative grid grid-cols-12 gap-1.5">
+            {/* Custom Dropdown 1: Sender Identity */}
+            <button
+              type="button"
+              onClick={() => setOpenMenu((m) => (m === 'from' ? null : 'from'))}
               title="发送身份（You 或代表某个会话转发）"
-              className="hig-input hig-select col-span-4 h-7 px-2 rounded-lg text-[11px]"
+              className="hig-input col-span-4 h-7 px-2 rounded-lg text-[11px] flex items-center justify-between gap-1 min-w-0 cursor-pointer transition-colors"
+              style={{
+                borderColor: openMenu === 'from' ? 'var(--hig-blue)' : undefined,
+                boxShadow:
+                  openMenu === 'from' ? '0 0 0 2.5px var(--hig-blue-soft)' : undefined,
+              }}
             >
-              <option value="human">From: You</option>
-              {liveSessions.map((s) => (
-                <option key={s.id} value={s.id}>
-                  @{s.name}
-                </option>
-              ))}
-            </select>
+              <span className="flex items-center gap-1 min-w-0">
+                {selectedSender ? (
+                  <AgentIcon kind={selectedSender.kind} size={11} />
+                ) : (
+                  <User
+                    className="w-3 h-3 shrink-0"
+                    style={{ color: 'var(--hig-label-secondary)' }}
+                  />
+                )}
+                <span className="truncate sf-mono">
+                  {selectedSender ? `@${selectedSender.name}` : 'You'}
+                </span>
+              </span>
+              <ChevronDown
+                className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
+                  openMenu === 'from' ? 'rotate-180' : ''
+                }`}
+                style={{ color: 'var(--hig-label-tertiary)' }}
+              />
+            </button>
 
-            <select
-              value={target}
-              onChange={(e) => setTarget(e.target.value)}
-              title="接收目标会话"
-              className="hig-input hig-select col-span-5 h-7 px-2 rounded-lg text-[11px]"
+            {/* Custom Dropdown 2: Broadcast / Target Session */}
+            <button
+              type="button"
+              onClick={() => setOpenMenu((m) => (m === 'target' ? null : 'target'))}
+              title="选择接收目标会话或广播全部"
+              className="hig-input col-span-5 h-7 px-2 rounded-lg text-[11px] flex items-center justify-between gap-1 min-w-0 cursor-pointer transition-colors"
+              style={{
+                borderColor: openMenu === 'target' ? 'var(--hig-blue)' : undefined,
+                boxShadow:
+                  openMenu === 'target' ? '0 0 0 2.5px var(--hig-blue-soft)' : undefined,
+              }}
             >
-              <option value="*">* 广播全部</option>
-              {liveSessions.map((s) => (
-                <option key={s.id} value={s.name}>
-                  → @{s.name}
-                </option>
-              ))}
-            </select>
+              <span className="flex items-center gap-1.5 min-w-0">
+                {selectedTargetSession ? (
+                  <AgentIcon kind={selectedTargetSession.kind} size={11} />
+                ) : (
+                  <Radio
+                    className="w-3 h-3 shrink-0"
+                    style={{ color: 'var(--hig-blue)' }}
+                  />
+                )}
+                <span
+                  className="truncate font-medium"
+                  style={{
+                    color:
+                      target === '*'
+                        ? 'var(--hig-blue)'
+                        : 'var(--hig-label-primary)',
+                  }}
+                >
+                  {selectedTargetSession ? `@${selectedTargetSession.name}` : '广播全部'}
+                </span>
+              </span>
+              <ChevronDown
+                className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
+                  openMenu === 'target' ? 'rotate-180' : ''
+                }`}
+                style={{ color: 'var(--hig-label-tertiary)' }}
+              />
+            </button>
 
-            <select
-              value={mode}
-              onChange={(e) => setMode(e.target.value as DeliveryMode)}
-              className="hig-input hig-select col-span-3 h-7 px-2 rounded-lg text-[11px]"
+            {/* Custom Dropdown 3: Delivery Mode */}
+            <button
+              type="button"
+              onClick={() => setOpenMenu((m) => (m === 'mode' ? null : 'mode'))}
+              title="消息投递方式"
+              className="hig-input col-span-3 h-7 px-2 rounded-lg text-[11px] flex items-center justify-between gap-1 min-w-0 cursor-pointer transition-colors"
+              style={{
+                borderColor: openMenu === 'mode' ? 'var(--hig-blue)' : undefined,
+                boxShadow:
+                  openMenu === 'mode' ? '0 0 0 2.5px var(--hig-blue-soft)' : undefined,
+              }}
             >
-              <option value="pty">PTY</option>
-              <option value="inbox">收件箱</option>
-            </select>
+              <span className="truncate font-medium">
+                {mode === 'pty' ? 'PTY' : '收件箱'}
+              </span>
+              <ChevronDown
+                className={`w-3 h-3 shrink-0 transition-transform duration-150 ${
+                  openMenu === 'mode' ? 'rotate-180' : ''
+                }`}
+                style={{ color: 'var(--hig-label-tertiary)' }}
+              />
+            </button>
+
+            {/* Upward Popover: Sender */}
+            {fromMenuPresence.mounted && (
+              <div
+                data-state={fromMenuPresence.state}
+                onMouseDown={(e) => e.stopPropagation()}
+                className="hig-popover-up absolute left-0 bottom-full mb-1.5 z-50 w-56 rounded-2xl hig-overlay-surface p-1.5 space-y-0.5"
+              >
+                <div
+                  className="px-2.5 py-1 text-[10px] font-semibold"
+                  style={{ color: 'var(--hig-label-tertiary)' }}
+                >
+                  发送身份
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFromId('human');
+                    setOpenMenu(null);
+                  }}
+                  className="hig-menu-item w-full px-2 py-1.5 rounded-xl text-left flex items-center justify-between gap-2 cursor-pointer"
+                  style={{
+                    background: fromId === 'human' ? 'var(--hig-blue-soft)' : undefined,
+                    color:
+                      fromId === 'human'
+                        ? 'var(--hig-blue)'
+                        : 'var(--hig-label-primary)',
+                  }}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="w-5 h-5 rounded-md flex items-center justify-center shrink-0"
+                      style={{
+                        background: 'var(--hig-glass-pill)',
+                        color:
+                          fromId === 'human'
+                            ? 'var(--hig-blue)'
+                            : 'var(--hig-label-secondary)',
+                      }}
+                    >
+                      <User className="w-3 h-3" />
+                    </span>
+                    <span className="text-[12px] font-medium truncate">You（人工派发）</span>
+                  </span>
+                  {fromId === 'human' && <Check className="w-3.5 h-3.5 shrink-0" />}
+                </button>
+
+                {liveSessions.length > 0 && (
+                  <div
+                    className="my-1 mx-1.5 h-px"
+                    style={{ background: 'var(--hig-hairline)' }}
+                  />
+                )}
+
+                <div className="max-h-48 overflow-y-auto space-y-0.5">
+                  {liveSessions.map((s) => {
+                    const active = fromId === s.id;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => {
+                          setFromId(s.id);
+                          setOpenMenu(null);
+                        }}
+                        className="hig-menu-item w-full px-2 py-1.5 rounded-xl text-left flex items-center justify-between gap-2 cursor-pointer"
+                        style={{
+                          background: active ? 'var(--hig-blue-soft)' : undefined,
+                          color: active ? 'var(--hig-blue)' : 'var(--hig-label-primary)',
+                        }}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <AgentIconTile kind={s.kind} tileSize={20} iconSize={12} />
+                          <span className="text-[12px] font-medium sf-mono truncate">
+                            @{s.name}
+                          </span>
+                        </span>
+                        {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Upward Popover: Target (* Broadcast All or Specific Session) */}
+            {targetMenuPresence.mounted && (
+              <div
+                data-state={targetMenuPresence.state}
+                onMouseDown={(e) => e.stopPropagation()}
+                className="hig-popover-up absolute left-0 right-0 bottom-full mb-1.5 z-50 rounded-2xl hig-overlay-surface p-1.5 space-y-0.5"
+              >
+                <div
+                  className="px-2.5 py-1 flex items-center justify-between text-[10px] font-semibold"
+                  style={{ color: 'var(--hig-label-tertiary)' }}
+                >
+                  <span>接收目标</span>
+                  <span className="tabular font-normal">{liveSessions.length} 在线</span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTarget('*');
+                    setOpenMenu(null);
+                    requestAnimationFrame(() => inputRef.current?.focus());
+                  }}
+                  className="hig-menu-item w-full px-2 py-1.5 rounded-xl text-left flex items-center justify-between gap-2 cursor-pointer"
+                  style={{
+                    background: target === '*' ? 'var(--hig-blue-soft)' : undefined,
+                    color: target === '*' ? 'var(--hig-blue)' : 'var(--hig-label-primary)',
+                  }}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+                      style={{
+                        background: 'var(--hig-blue-soft)',
+                        color: 'var(--hig-blue)',
+                      }}
+                    >
+                      <Radio className="w-3.5 h-3.5" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-[12px] font-semibold leading-tight">
+                        广播全部
+                      </span>
+                      <span
+                        className="block text-[10px] leading-snug mt-0.5 truncate"
+                        style={{ color: 'var(--hig-label-tertiary)' }}
+                      >
+                        {liveSessions.length > 0
+                          ? `同时派发给全部 ${liveSessions.length} 个在线会话`
+                          : '当前暂无在线会话'}
+                      </span>
+                    </span>
+                  </span>
+                  {target === '*' && <Check className="w-3.5 h-3.5 shrink-0" />}
+                </button>
+
+                {liveSessions.length > 0 && (
+                  <>
+                    <div
+                      className="my-1 mx-1.5 h-px"
+                      style={{ background: 'var(--hig-hairline)' }}
+                    />
+                    <div className="max-h-52 overflow-y-auto space-y-0.5">
+                      {liveSessions.map((s) => {
+                        const active = target === s.name;
+                        const isRun = s.status === 'running' || s.status === 'starting';
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => {
+                              setTarget(s.name);
+                              setOpenMenu(null);
+                              requestAnimationFrame(() => inputRef.current?.focus());
+                            }}
+                            className="hig-menu-item w-full px-2 py-1.5 rounded-xl text-left flex items-center justify-between gap-2 cursor-pointer"
+                            style={{
+                              background: active ? 'var(--hig-blue-soft)' : undefined,
+                              color: active ? 'var(--hig-blue)' : 'var(--hig-label-primary)',
+                            }}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <AgentIconTile kind={s.kind} tileSize={22} iconSize={13} />
+                              <span className="min-w-0">
+                                <span className="block text-[12px] font-medium sf-mono truncate leading-tight">
+                                  @{s.name}
+                                </span>
+                                <span
+                                  className="block text-[10px] truncate mt-0.5"
+                                  style={{ color: 'var(--hig-label-tertiary)' }}
+                                >
+                                  {s.workspace}
+                                </span>
+                              </span>
+                            </span>
+                            <span className="flex items-center gap-1.5 shrink-0">
+                              <span
+                                className="w-1.5 h-1.5 rounded-full"
+                                style={{
+                                  background: isRun ? 'var(--hig-green)' : 'var(--hig-gray)',
+                                }}
+                                title={isRun ? '运行中' : '已停止'}
+                              />
+                              {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Upward Popover: Delivery Mode */}
+            {modeMenuPresence.mounted && (
+              <div
+                data-state={modeMenuPresence.state}
+                onMouseDown={(e) => e.stopPropagation()}
+                className="hig-popover-up absolute right-0 bottom-full mb-1.5 z-50 w-56 rounded-2xl hig-overlay-surface p-1.5 space-y-0.5"
+              >
+                <div
+                  className="px-2.5 py-1 text-[10px] font-semibold"
+                  style={{ color: 'var(--hig-label-tertiary)' }}
+                >
+                  投递方式
+                </div>
+                {(
+                  [
+                    {
+                      id: 'pty' as DeliveryMode,
+                      label: 'PTY 直投',
+                      desc: '直接键入目标终端并执行',
+                      icon: <Terminal className="w-3.5 h-3.5" />,
+                    },
+                    {
+                      id: 'inbox' as DeliveryMode,
+                      label: '收件箱',
+                      desc: '静默入箱，不打断终端输出',
+                      icon: <Inbox className="w-3.5 h-3.5" />,
+                    },
+                  ]
+                ).map((opt) => {
+                  const active = mode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setMode(opt.id);
+                        setOpenMenu(null);
+                      }}
+                      className="hig-menu-item w-full px-2 py-1.5 rounded-xl text-left flex items-center justify-between gap-2 cursor-pointer"
+                      style={{
+                        background: active ? 'var(--hig-blue-soft)' : undefined,
+                        color: active ? 'var(--hig-blue)' : 'var(--hig-label-primary)',
+                      }}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+                          style={{
+                            background: active
+                              ? 'var(--hig-blue-soft)'
+                              : 'var(--hig-glass-pill)',
+                            color: active
+                              ? 'var(--hig-blue)'
+                              : 'var(--hig-label-secondary)',
+                          }}
+                        >
+                          {opt.icon}
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block text-[12px] font-medium leading-tight">
+                            {opt.label}
+                          </span>
+                          <span
+                            className="block text-[10px] leading-snug mt-0.5 truncate"
+                            style={{ color: 'var(--hig-label-tertiary)' }}
+                          >
+                            {opt.desc}
+                          </span>
+                        </span>
+                      </span>
+                      {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <textarea

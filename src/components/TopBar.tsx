@@ -1,8 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
-  Bell,
-  ChevronDown,
   Columns2,
   Compass,
   Globe,
@@ -14,13 +12,11 @@ import {
   Moon,
   PanelLeft,
   Plus,
-  Rocket,
   Search,
+  Settings,
   Sun,
-  Terminal,
 } from 'lucide-react';
 import { isTauriRuntime } from '../api';
-import { usePresence } from '../hooks/usePresence';
 import type {
   LayoutMode,
   ProxyCheckResult,
@@ -35,7 +31,6 @@ import { ResourceMonitorPill } from './ResourceMonitorPill';
 
 interface TopBarProps {
   sessions: SessionInfo[];
-  attentionSessions: SessionInfo[];
   unreadMessages: number;
   layout: LayoutMode;
   sidebarOpen: boolean;
@@ -49,10 +44,9 @@ interface TopBarProps {
   checkingProxy: boolean;
   isMac: boolean;
   onChangeLayout: (mode: LayoutMode) => void;
-  onJumpAttention: () => void;
   onOpenPalette: () => void;
-  onOpenLauncher: (tab: 'single' | 'fleet' | 'proxy' | 'presets') => void;
-  onQuickNewShell: (useProxy: boolean) => void;
+  onOpenLauncher: (tab: 'single' | 'fleet') => void;
+  onOpenSettings: (section?: 'general' | 'terminal' | 'presets' | 'proxy') => void;
   onToggleSidebar: () => void;
   onToggleBrowser: () => void;
   onToggleComms: () => void;
@@ -63,7 +57,6 @@ interface TopBarProps {
 
 export const TopBar: React.FC<TopBarProps> = ({
   sessions,
-  attentionSessions,
   unreadMessages,
   layout,
   sidebarOpen,
@@ -77,10 +70,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   checkingProxy,
   isMac,
   onChangeLayout,
-  onJumpAttention,
   onOpenPalette,
   onOpenLauncher,
-  onQuickNewShell,
+  onOpenSettings,
   onToggleSidebar,
   onToggleBrowser,
   onToggleComms,
@@ -89,28 +81,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onNotify,
 }) => {
   const mod = isMac ? '⌘' : 'Ctrl+';
-  const runningCount = sessions.filter((s) => s.status === 'running').length;
-  const [shellMenuOpen, setShellMenuOpen] = useState(false);
-  const shellMenuRef = useRef<HTMLDivElement | null>(null);
-  const shellPresence = usePresence(shellMenuOpen, 170);
-
-  useEffect(() => {
-    if (!shellMenuOpen) return;
-    const onOutside = (e: MouseEvent) => {
-      if (shellMenuRef.current && !shellMenuRef.current.contains(e.target as Node)) {
-        setShellMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShellMenuOpen(false);
-    };
-    window.addEventListener('mousedown', onOutside);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('mousedown', onOutside);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [shellMenuOpen]);
+  const runningCount = sessions.filter(
+    (s) => s.status === 'running' || s.status === 'starting'
+  ).length;
 
   const handleHeaderMouseDown = (e: React.MouseEvent<HTMLElement>) => {
     if (!isTauriRuntime() || e.button !== 0) return;
@@ -140,8 +113,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         isMac ? 'pl-[84px]' : 'pl-3.5'
       }`}
     >
-      {/* Leading: Sidebar Toggle + Brand + Telemetry + Attention Pill */}
-      <div className="flex items-center gap-2 min-w-0 shrink-0 overflow-hidden">
+      {/* Leading: Sidebar Toggle + Brand + Live Telemetry Capsules (Quota & Memory) */}
+      <div className="flex items-center gap-2 shrink-0">
         <button
           onClick={onToggleSidebar}
           title={`${sidebarOpen ? '收起' : '展开'}会话侧边栏 (${isMac ? '⌘B' : 'Sidebar'})`}
@@ -177,40 +150,15 @@ export const TopBar: React.FC<TopBarProps> = ({
           </span>
         </div>
 
-        {attentionSessions.length > 0 && (
-          <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
-            <button
-              onClick={onJumpAttention}
-              title={`跳到下一个待处理窗口 (${isMac ? '⌘J' : 'Ctrl+Shift+J'})`}
-              className="h-7 px-2.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1.5 transition-all hover:brightness-110 active:scale-[0.97] cursor-pointer shrink-0 tabular"
-              style={{
-                background: 'var(--hig-orange-soft)',
-                color: 'var(--hig-orange)',
-                border: '1px solid var(--hig-orange-border)',
-              }}
-            >
-              <span
-                className="w-1.5 h-1.5 rounded-full hig-dot-attention shrink-0"
-                style={{ background: 'var(--hig-orange)' }}
-              />
-              <Bell className="w-3 h-3 shrink-0" />
-              <span>{attentionSessions.length} 待处理</span>
-              <span className="hidden 2xl:inline opacity-70 sf-mono text-[10px]">
-                {isMac ? '⌘J' : '⌃⇧J'}
-              </span>
-            </button>
-            {attentionSessions.slice(0, 2).map((s) => (
-              <button
-                key={s.id}
-                onClick={() => onSelectSession(s.id)}
-                className="hidden 2xl:inline-flex items-center hig-capsule h-7 px-2.5 text-[11.5px] truncate max-w-[110px] cursor-pointer"
-                style={{ color: 'var(--hig-label-primary)' }}
-              >
-                {s.name}
-              </button>
-            ))}
-          </div>
-        )}
+        {/* Live Telemetry Capsules placed on the left so dropdowns anchor directly below their buttons without overlapping the right-side browser */}
+        <div className="flex items-center gap-1.5 shrink-0 pl-1">
+          <QuotaMonitorPill />
+          <ResourceMonitorPill
+            sessionCount={sessions.length}
+            onSelectSession={onSelectSession}
+            onNotify={onNotify}
+          />
+        </div>
       </div>
 
       {/* Center: Fluid Spotlight Search Capsule (yields space cleanly, zero overlap at any width) */}
@@ -294,7 +242,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           return (
             <button
-              onClick={() => onOpenLauncher('proxy')}
+              onClick={() => onOpenSettings('proxy')}
               title={
                 !proxyConfigured
                   ? '尚未配置本地代理 — 点击自动探测或手动填写端口'
@@ -333,99 +281,10 @@ export const TopBar: React.FC<TopBarProps> = ({
           );
         })()}
 
-        {/* Real-Time Agent Quota & Usage Capsule */}
-        <QuotaMonitorPill />
-
-        {/* Real-Time Memory & Storage Monitor Capsule */}
-        <ResourceMonitorPill
-          sessionCount={sessions.length}
-          onSelectSession={onSelectSession}
-          onNotify={onNotify}
-        />
-
-        {/* Plain Terminal Capsule with Spring Popover */}
-        <div ref={shellMenuRef} className="relative">
-          <button
-            onClick={() => setShellMenuOpen((v) => !v)}
-            title={`打开普通终端，选择直连或携带代理 (${isMac ? '⌘T 直连 / ⌘⇧T 代理' : 'Ctrl+Shift+T'})`}
-            className="hig-capsule h-8 px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
-            style={{ color: 'var(--hig-label-primary)' }}
-          >
-            <Terminal className="w-3.5 h-3.5 opacity-75" />
-            <span className="hidden md:inline">终端</span>
-            <ChevronDown
-              className={`w-3 h-3 opacity-60 transition-transform duration-200 ${
-                shellMenuOpen ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
-
-          {shellPresence.mounted && (
-            <div
-              data-state={shellPresence.state}
-              className="hig-popover absolute right-0 top-10 z-50 w-60 rounded-2xl hig-sheet p-1.5 space-y-0.5"
-            >
-              <div
-                className="px-2.5 py-1 text-[10.5px] font-medium"
-                style={{ color: 'var(--hig-label-secondary)' }}
-              >
-                选择启动方式
-              </div>
-              <button
-                onClick={() => {
-                  setShellMenuOpen(false);
-                  onQuickNewShell(false);
-                }}
-                className="hig-menu-item w-full px-2.5 py-2 rounded-xl text-left flex items-center justify-between gap-2 cursor-pointer"
-                style={{ color: 'var(--hig-label-primary)' }}
-              >
-                <span className="flex items-center gap-2 text-[12px] font-medium">
-                  <Terminal className="w-3.5 h-3.5 opacity-75" />
-                  普通终端（直连）
-                </span>
-                <span className="kbd">{isMac ? '⌘T' : '⌃⇧T'}</span>
-              </button>
-              <button
-                onClick={() => {
-                  setShellMenuOpen(false);
-                  onQuickNewShell(true);
-                }}
-                className="hig-menu-item w-full px-2.5 py-2 rounded-xl text-left flex items-center justify-between gap-2 cursor-pointer"
-                style={{ color: 'var(--hig-label-primary)' }}
-              >
-                <span className="flex flex-col gap-0.5 min-w-0">
-                  <span className="flex items-center gap-2 text-[12px] font-medium">
-                    <Globe className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--hig-green)' }} />
-                    普通终端（携带代理）
-                  </span>
-                  <span
-                    className="pl-5 text-[10px] sf-mono truncate"
-                    style={{ color: 'var(--hig-label-tertiary)' }}
-                  >
-                    {proxy.http_proxy || '未配置 HTTP'}
-                  </span>
-                </span>
-                {isMac && <span className="kbd shrink-0">⌘⇧T</span>}
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* One-Click Fleet Capsule */}
-        <button
-          onClick={() => onOpenLauncher('fleet')}
-          title="一键拉起整组 Agent 编队"
-          className="hig-capsule h-8 px-2.5 text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          style={{ color: 'var(--hig-label-primary)' }}
-        >
-          <Rocket className="w-3.5 h-3.5" style={{ color: 'var(--hig-blue)' }} />
-          <span className="hidden md:inline">编队</span>
-        </button>
-
         {/* Primary Action Capsule */}
         <button
           onClick={() => onOpenLauncher('single')}
-          title={`新建 Agent 会话 (${isMac ? '⌘N' : '新建'})`}
+          title={`新建 Agent 或一键编队 (${isMac ? '⌘N' : '新建'})`}
           className="hig-primary-btn h-8 px-3 rounded-full text-[12px] font-medium text-white inline-flex items-center gap-1 cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
@@ -478,6 +337,16 @@ export const TopBar: React.FC<TopBarProps> = ({
               {unreadMessages}
             </span>
           )}
+        </button>
+
+        {/* Unified Settings Center Button */}
+        <button
+          onClick={() => onOpenSettings('general')}
+          title={`统一设置（目录、浏览器存储、终端、预设与代理 · ${mod},）`}
+          className="hig-capsule w-8 h-8 flex items-center justify-center cursor-pointer"
+          style={{ color: 'var(--hig-label-secondary)' }}
+        >
+          <Settings className="w-3.5 h-3.5" />
         </button>
 
         {/* Appearance Toggle */}

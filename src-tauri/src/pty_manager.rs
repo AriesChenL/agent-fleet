@@ -1,4 +1,7 @@
-use crate::launcher::{build_inplace_agent_command, detect_git_branch, prepare_command};
+use crate::launcher::{
+    build_inplace_agent_command, build_proxy_toggle_command, build_resume_args, detect_git_branch,
+    detect_shell_family, prepare_command, strip_resume_args, ShellFamily,
+};
 use anyhow::{anyhow, Context, Result};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -74,6 +77,8 @@ struct SessionRuntime {
     explicit_status_until: Option<Instant>,
     temp_files: Vec<PathBuf>,
     orig_req: SpawnSessionRequest,
+    shell_family: ShellFamily,
+    shell_program: String,
 }
 
 pub struct PtyManager {
@@ -139,7 +144,10 @@ impl PtyManager {
 
         let ipc_url = self.ipc_url();
         let fleet_bin = self.fleet_bin_path();
-        let proxy_cfg = self.config.read().proxy.clone();
+        let (proxy_cfg, default_shell) = {
+            let cfg = self.config.read();
+            (cfg.proxy.clone(), cfg.default_shell.clone())
+        };
         let prepared = prepare_command(
             &session_id,
             &unique_name,
@@ -151,6 +159,7 @@ impl PtyManager {
             req.inject_comms,
             &proxy_cfg,
             req.use_proxy,
+            default_shell.as_deref(),
             &ipc_url,
             &self.ipc_token,
             fleet_bin.as_deref(),
@@ -232,6 +241,9 @@ impl PtyManager {
         };
 
         let initial_prompt = req.initial_prompt.clone();
+        let mut stored_req = req;
+        stored_req.cwd = cwd.clone();
+        stored_req.use_proxy = Some(prepared.proxy_enabled);
         let closed_flag = Arc::new(AtomicBool::new(false));
 
         let runtime = Arc::new(Mutex::new(SessionRuntime {
@@ -251,7 +263,9 @@ impl PtyManager {
             last_output_at: Instant::now(),
             explicit_status_until: None,
             temp_files: prepared.temp_files,
-            orig_req: req,
+            orig_req: stored_req,
+            shell_family: prepared.shell_family,
+            shell_program: prepared.shell_program,
         }));
 
         self.sessions.write().insert(session_id.clone(), runtime.clone());
@@ -493,6 +507,19 @@ impl PtyManager {
             }
 
             let sid = info.id.clone();
+            let restored_shell_prog = if matches!(info.kind, fleet_core::AgentKind::Shell) {
+                info.command.clone()
+            } else {
+                self.config
+                    .read()
+                    .default_shell
+                    .clone()
+                    .unwrap_or_else(|| fleet_core::AgentKind::Shell.default_command().to_string())
+            };
+            let restored_shell_family = detect_shell_family(&restored_shell_prog);
+            let mut restored_orig_req = item.orig_req;
+            restored_orig_req.cwd = info.cwd.clone();
+            restored_orig_req.use_proxy = Some(info.proxy_enabled);
             let runtime = Arc::new(Mutex::new(SessionRuntime {
                 info,
                 master: None,
@@ -510,7 +537,9 @@ impl PtyManager {
                 last_output_at: Instant::now(),
                 explicit_status_until: None,
                 temp_files: Vec::new(),
-                orig_req: item.orig_req,
+                orig_req: restored_orig_req,
+                shell_family: restored_shell_family,
+                shell_program: restored_shell_prog,
             }));
 
             sessions.insert(sid.clone(), runtime);
@@ -565,12 +594,15 @@ impl PtyManager {
     }
 
     /// Resumes an exited or restored session IN-PLACE on the exact same `session_id`, preserving
-    /// its sidebar position, split slot, group, and previous terminal scrollback history.
+    /// its sidebar position, split slot, group, proxy/env state, and previous terminal scrollback.
+    /// Automatically applies the native resume/continue CLI command for Claude, Codex, and
+    /// Antigravity when `continue_session` is enabled (the default for Agent sessions).
     pub fn resume_session(
         &self,
         session_id: &str,
         extra_args: Vec<String>,
         use_proxy_override: Option<bool>,
+        continue_session: Option<bool>,
     ) -> Result<SessionInfo> {
         let rt = {
             let map = self.sessions.read();
@@ -579,28 +611,39 @@ impl PtyManager {
                 .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?
         };
 
-        let (mut orig_req, cur_name, cur_ws, cur_cwd) = {
+        let (mut orig_req, cur_name, cur_ws, cur_cwd, cur_proxy_enabled, recent_lines) = {
             let guard = rt.lock();
             if guard.info.status != SessionStatus::Exited {
                 return Ok(guard.info.clone());
+            }
+            let mut lines: Vec<String> = guard.text_lines.iter().cloned().collect();
+            if !guard.partial_line.trim().is_empty() {
+                lines.push(guard.partial_line.clone());
             }
             (
                 guard.orig_req.clone(),
                 guard.info.name.clone(),
                 guard.info.workspace.clone(),
                 guard.info.cwd.clone(),
+                guard.info.proxy_enabled,
+                lines,
             )
         };
 
-        if let Some(override_val) = use_proxy_override {
-            orig_req.use_proxy = Some(override_val);
-        }
-        let mut merged_args = orig_req.args.clone();
-        for a in extra_args {
-            if !merged_args.contains(&a) {
-                merged_args.push(a);
-            }
-        }
+        // Preserve exact previous proxy state unless caller explicitly overrides it
+        let effective_use_proxy = use_proxy_override
+            .unwrap_or_else(|| orig_req.use_proxy.unwrap_or(cur_proxy_enabled));
+        orig_req.use_proxy = Some(effective_use_proxy);
+
+        // Default to native conversation resume for Agent CLIs unless explicitly starting fresh
+        let should_continue = continue_session.unwrap_or(extra_args.is_empty());
+        let (merged_args, resume_label) = build_resume_args(
+            &orig_req.kind,
+            &orig_req.args,
+            &extra_args,
+            should_continue,
+            &recent_lines,
+        );
 
         let cols = orig_req.cols.unwrap_or(120).max(20);
         let rows = orig_req.rows.unwrap_or(36).max(8);
@@ -612,7 +655,10 @@ impl PtyManager {
 
         let ipc_url = self.ipc_url();
         let fleet_bin = self.fleet_bin_path();
-        let proxy_cfg = self.config.read().proxy.clone();
+        let (proxy_cfg, default_shell) = {
+            let cfg = self.config.read();
+            (cfg.proxy.clone(), cfg.default_shell.clone())
+        };
         let prepared = prepare_command(
             session_id,
             &cur_name,
@@ -623,7 +669,8 @@ impl PtyManager {
             &orig_req.env,
             orig_req.inject_comms,
             &proxy_cfg,
-            orig_req.use_proxy,
+            Some(effective_use_proxy),
+            default_shell.as_deref(),
             &ipc_url,
             &self.ipc_token,
             fleet_bin.as_deref(),
@@ -680,8 +727,24 @@ impl PtyManager {
         let now_ms = Utc::now().timestamp_millis();
         let git_branch = detect_git_branch(&cwd);
 
-        let resume_banner = b"\r\n\x1b[2m\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80 \xe5\xb7\xb2\xe5\x8e\x9f\xe5\x9c\xb0\xe6\x81\xa2\xe5\xa4\x8d\xe8\xbf\x90\xe8\xa1\x8c \xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\x1b[0m\r\n";
+        let proxy_tag = if prepared.proxy_enabled {
+            "带代理"
+        } else {
+            "直连"
+        };
+        let banner_text = match &resume_label {
+            Some(flag) => format!(
+                "\r\n\x1b[2m─── 已原地续接上次对话（{} · {} {}） ───\x1b[0m\r\n",
+                proxy_tag, prepared.display_command, flag
+            ),
+            None => format!(
+                "\r\n\x1b[2m─── 已原地恢复运行（{} · {}） ───\x1b[0m\r\n",
+                proxy_tag, prepared.display_command
+            ),
+        };
+        let resume_banner = banner_text.as_bytes();
 
+        let clean_orig_args = strip_resume_args(&orig_req.kind, &orig_req.args);
         let updated_info = {
             let mut guard = rt.lock();
             // Mark any previous thread's closed flag just in case
@@ -695,7 +758,11 @@ impl PtyManager {
             guard.last_output_at = Instant::now();
             guard.explicit_status_until = None;
             guard.temp_files.extend(prepared.temp_files);
+            guard.orig_req.args = clean_orig_args;
+            guard.orig_req.cwd = cwd.clone();
             guard.orig_req.use_proxy = Some(prepared.proxy_enabled);
+            guard.shell_family = prepared.shell_family;
+            guard.shell_program = prepared.shell_program;
             guard.replay_buf.extend(resume_banner.iter().copied());
             while guard.replay_buf.len() > MAX_REPLAY_BYTES {
                 guard.replay_buf.pop_front();
@@ -707,7 +774,10 @@ impl PtyManager {
             guard.info.git_branch = git_branch;
             guard.info.proxy_enabled = prepared.proxy_enabled;
             guard.info.last_activity_at = now_ms;
-            guard.info.last_preview = format!("Resuming {}…", prepared.display_command);
+            guard.info.last_preview = match &resume_label {
+                Some(flag) => format!("Resuming {} {}…", prepared.display_command, flag),
+                None => format!("Starting {}…", prepared.display_command),
+            };
             guard.info.clone()
         };
 
@@ -980,7 +1050,11 @@ impl PtyManager {
                 .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
             let mut guard = rt.lock();
             guard.info.kind = fleet_core::AgentKind::Shell;
-            guard.info.command = fleet_core::AgentKind::Shell.default_command().to_string();
+            guard.info.command = if guard.shell_program.trim().is_empty() {
+                fleet_core::AgentKind::Shell.default_command().to_string()
+            } else {
+                guard.shell_program.clone()
+            };
             guard.info.args.clear();
             if guard.info.role == "主开发" || guard.info.role == "自主执行" {
                 guard.info.role = "终端".to_string();
@@ -1011,10 +1085,10 @@ impl PtyManager {
         Ok(updated)
     }
 
-    /// Toggles proxy env vars in-place inside a running Shell session by executing export/unset.
+    /// Toggles proxy env vars in-place inside a running Shell session using that shell's exact syntax.
     pub fn toggle_shell_proxy(&self, session_id: &str, enable: bool) -> Result<SessionInfo> {
         let proxy = self.config.read().proxy.clone();
-        let (writer, updated) = {
+        let (writer, shell_family, updated) = {
             let map = self.sessions.read();
             let rt = map
                 .get(session_id)
@@ -1029,43 +1103,10 @@ impl PtyManager {
                 .writer
                 .clone()
                 .ok_or_else(|| anyhow!("Session has exited"))?;
-            (w, guard.info.clone())
+            (w, guard.shell_family, guard.info.clone())
         };
 
-        let np = crate::config::normalized_no_proxy(&proxy.no_proxy);
-        #[cfg(not(target_os = "windows"))]
-        let cmd = if enable {
-            format!(
-                "export http_proxy='{}' HTTP_PROXY='{}' https_proxy='{}' HTTPS_PROXY='{}' all_proxy='{}' ALL_PROXY='{}' no_proxy='{}' NO_PROXY='{}'\r",
-                proxy.http_proxy.trim(),
-                proxy.http_proxy.trim(),
-                proxy.https_proxy.trim(),
-                proxy.https_proxy.trim(),
-                proxy.all_proxy.trim(),
-                proxy.all_proxy.trim(),
-                np,
-                np
-            )
-        } else {
-            "unset http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY\r".to_string()
-        };
-
-        #[cfg(target_os = "windows")]
-        let cmd = if enable {
-            format!(
-                "$env:http_proxy='{}'; $env:HTTP_PROXY='{}'; $env:https_proxy='{}'; $env:HTTPS_PROXY='{}'; $env:all_proxy='{}'; $env:ALL_PROXY='{}'; $env:no_proxy='{}'; $env:NO_PROXY='{}'\r",
-                proxy.http_proxy.trim(),
-                proxy.http_proxy.trim(),
-                proxy.https_proxy.trim(),
-                proxy.https_proxy.trim(),
-                proxy.all_proxy.trim(),
-                proxy.all_proxy.trim(),
-                np,
-                np
-            )
-        } else {
-            "Remove-Item Env:http_proxy,Env:HTTP_PROXY,Env:https_proxy,Env:HTTPS_PROXY,Env:all_proxy,Env:ALL_PROXY -ErrorAction SilentlyContinue\r".to_string()
-        };
+        let cmd = build_proxy_toggle_command(shell_family, &proxy, enable);
 
         {
             let mut w = writer.lock();
@@ -1113,6 +1154,7 @@ impl PtyManager {
                 command.as_deref(),
                 &args,
                 inject_comms,
+                guard.shell_family,
                 &ipc_url,
                 &self.ipc_token,
                 fleet_bin.as_deref(),
@@ -1269,16 +1311,33 @@ impl PtyManager {
         session_id: &str,
         use_proxy_override: Option<bool>,
     ) -> Result<SessionInfo> {
-        let mut orig_req = {
+        let (mut orig_req, cur_proxy_enabled, recent_lines) = {
             let map = self.sessions.read();
             let rt = map
                 .get(session_id)
                 .ok_or_else(|| anyhow!("Session '{}' not found", session_id))?;
-            let req = rt.lock().orig_req.clone();
-            req
+            let guard = rt.lock();
+            let mut lines: Vec<String> = guard.text_lines.iter().cloned().collect();
+            if !guard.partial_line.trim().is_empty() {
+                lines.push(guard.partial_line.clone());
+            }
+            (guard.orig_req.clone(), guard.info.proxy_enabled, lines)
         };
-        if let Some(override_val) = use_proxy_override {
-            orig_req.use_proxy = Some(override_val);
+        let effective_proxy = use_proxy_override
+            .unwrap_or_else(|| orig_req.use_proxy.unwrap_or(cur_proxy_enabled));
+        orig_req.use_proxy = Some(effective_proxy);
+        if use_proxy_override.is_some() {
+            // Switching proxy on a live Agent preserves the ongoing conversation via native resume
+            let (resumed_args, _) = build_resume_args(
+                &orig_req.kind,
+                &orig_req.args,
+                &[],
+                true,
+                &recent_lines,
+            );
+            orig_req.args = resumed_args;
+        } else {
+            orig_req.args = strip_resume_args(&orig_req.kind, &orig_req.args);
         }
         self.close_session(session_id)?;
         self.spawn_session(orig_req)
@@ -1291,9 +1350,9 @@ impl PtyManager {
         }
     }
 
-    /// Periodic watchdog to transition Running -> Idle or NeedsAttention based on output silence
-    /// and tail prompt heuristics. Zero-allocation on already-settled idle sessions; `.git` checks
-    /// run completely outside locks.
+    /// Periodic watchdog to transition Running -> Idle (stopped) once PTY output settles.
+    /// Intentionally avoids brittle heuristic "needs attention / waiting for confirmation" guesses
+    /// so sessions report a clean binary Running vs Stopped state.
     pub fn tick_status_watchdog(&self) {
         let runtimes: Vec<Arc<Mutex<SessionRuntime>>> = {
             let map = self.sessions.read();
@@ -1318,26 +1377,19 @@ impl PtyManager {
 
             let elapsed = guard.last_output_at.elapsed();
             if elapsed >= Duration::from_millis(1800) {
-                // Skip redundant scanning if no new output arrived since last settled evaluation
+                // Skip redundant updates if no new output arrived since last settled evaluation
                 if guard.output_seq == guard.watchdog_checked_seq
-                    && matches!(
-                        guard.info.status,
-                        SessionStatus::Idle | SessionStatus::NeedsAttention
-                    )
+                    && guard.info.status == SessionStatus::Idle
+                    && guard.info.attention_reason.is_none()
                 {
                     continue;
                 }
                 guard.watchdog_checked_seq = guard.output_seq;
 
-                let reason = detect_attention_prompt(&guard.text_lines, &guard.partial_line);
-                let new_status = if reason.is_some() {
-                    SessionStatus::NeedsAttention
-                } else {
-                    SessionStatus::Idle
-                };
-                if guard.info.status != new_status || guard.info.attention_reason != reason {
+                let new_status = SessionStatus::Idle;
+                if guard.info.status != new_status || guard.info.attention_reason.is_some() {
                     guard.info.status = new_status;
-                    guard.info.attention_reason = reason;
+                    guard.info.attention_reason = None;
                     branch_checks.push((rt.clone(), guard.info.cwd.clone()));
                     updates.push(guard.info.clone());
                 }

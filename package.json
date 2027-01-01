@@ -1,7 +1,7 @@
 {
   "name": "agent-fleet",
   "private": true,
-  "version": "0.2.7",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -14,6 +14,18 @@
     "tauri:build": "node scripts/prepare-sidecar.mjs --release && tauri build"
   },
   "dependencies": {
+    "@fontsource-variable/cascadia-code": "^6.0.2",
+    "@fontsource-variable/geist-mono": "^6.0.2",
+    "@fontsource/fira-code": "^6.0.2",
+    "@fontsource/ibm-plex-mono": "^6.0.2",
+    "@fontsource/inconsolata": "^6.0.3",
+    "@fontsource/jetbrains-mono": "^6.0.3",
+    "@fontsource/maple-mono": "^6.0.4",
+    "@fontsource/roboto-mono": "^6.0.1",
+    "@fontsource/source-code-pro": "^6.0.3",
+    "@fontsource/space-mono": "^6.0.2",
+    "@fontsource/ubuntu-mono": "^6.0.1",
+    "@fontsource/victor-mono": "^6.0.2",
     "@tauri-apps/api": "^2.5.0",
     "@tauri-apps/plugin-dialog": "^2.2.1",
     "@tauri-apps/plugin-notification": "^2.2.2",

@@ -1,7 +1,7 @@
 use crate::broker::MessageBroker;
 use crate::browser_manager::BrowserManager;
 use crate::config;
-use crate::launcher::detect_available_clis;
+use crate::launcher::{detect_available_clis, detect_available_shells};
 use crate::metrics;
 use crate::pty_manager::PtyManager;
 use crate::quota;
@@ -10,13 +10,16 @@ use base64::Engine;
 use fleet_core::{
     AgentKind, AgentMessage, AgentQuotaReport, AppConfig, BrowserActionResult, BrowserConsoleEntry,
     BrowserEngine, BrowserImportResult, BrowserProfile, BrowserRect, BrowserSnapshotResult,
-    BrowserStateSummary, BrowserStorageState, BrowserTab, DetectedProxy, PeekResponse,
+    BrowserStateSummary, BrowserStorageInfo, BrowserStorageMigrationResult, BrowserStorageState,
+    BrowserTab, BrowserViewportSlot, DetectedProxy,
+    PeekResponse,
     ProxyCheckResult, ProxyConfig, ProxyHealth, ResourceMetrics, SavedUiLayout, SendMessageRequest,
-    SendMessageResponse, SessionInfo, SpawnSessionRequest, StorageCleanupResult,
+    SendMessageResponse, SessionInfo, ShellProfile, SpawnSessionRequest, StorageCleanupResult,
 };
 use parking_lot::RwLock;
 use serde::Serialize;
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tauri::State;
 
@@ -29,6 +32,7 @@ pub struct AppState {
     pub proxy_egress: Arc<RwLock<Option<ProxyCheckResult>>>,
     pub quota_cache: Arc<RwLock<Option<AgentQuotaReport>>>,
     pub ui_layout: Arc<RwLock<SavedUiLayout>>,
+    pub quitting: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -42,6 +46,7 @@ pub struct BootstrapState {
     pub ipc_url: String,
     pub fleet_cli_path: Option<String>,
     pub available_clis: HashMap<String, bool>,
+    pub available_shells: Vec<ShellProfile>,
     pub platform: String,
 }
 
@@ -65,6 +70,7 @@ pub async fn get_bootstrap_state(state: State<'_, AppState>) -> Result<Bootstrap
             ipc_url: pty.ipc_url(),
             fleet_cli_path: fleet_bin.as_deref().map(|p| p.to_string_lossy().to_string()),
             available_clis: detect_available_clis(fleet_bin.as_deref()),
+            available_shells: detect_available_shells(fleet_bin.as_deref()),
             platform: std::env::consts::OS.to_string(),
         }
     })
@@ -96,13 +102,16 @@ pub async fn resume_session(
     session_id: String,
     extra_args: Option<Vec<String>>,
     use_proxy: Option<bool>,
+    continue_session: Option<bool>,
 ) -> Result<SessionInfo, String> {
     let pty = state.pty.clone();
     let args = extra_args.unwrap_or_default();
-    tokio::task::spawn_blocking(move || pty.resume_session(&session_id, args, use_proxy))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("{:#}", e))
+    tokio::task::spawn_blocking(move || {
+        pty.resume_session(&session_id, args, use_proxy, continue_session)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{:#}", e))
 }
 
 #[tauri::command]
@@ -398,6 +407,7 @@ pub async fn save_config(
     state: State<'_, AppState>,
     new_config: AppConfig,
 ) -> Result<AppConfig, String> {
+    state.browser.sync_use_proxy_from_config(new_config.browser_use_proxy);
     *state.config.write() = new_config.clone();
     let cfg_to_save = new_config.clone();
     tokio::task::spawn_blocking(move || config::save_config(&cfg_to_save))
@@ -502,6 +512,15 @@ pub fn browser_set_panel_open(state: State<'_, AppState>, open: bool) -> Browser
 #[tauri::command]
 pub fn browser_sync_bounds(state: State<'_, AppState>, rect: BrowserRect, visible: bool) {
     state.browser.sync_bounds(rect, visible);
+}
+
+#[tauri::command]
+pub fn browser_sync_slots(
+    state: State<'_, AppState>,
+    slots: Vec<BrowserViewportSlot>,
+    visible: bool,
+) {
+    state.browser.sync_slots(slots, visible);
 }
 
 #[tauri::command]
@@ -740,4 +759,40 @@ pub async fn browser_export_state(
         .export_storage_state(tab_id.as_deref())
         .await
         .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub async fn browser_get_storage_info(
+    state: State<'_, AppState>,
+) -> Result<BrowserStorageInfo, String> {
+    let browser = state.browser.clone();
+    tokio::task::spawn_blocking(move || browser.get_storage_info())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn browser_set_data_dir(
+    state: State<'_, AppState>,
+    target_dir: Option<String>,
+) -> Result<BrowserStorageMigrationResult, String> {
+    state
+        .browser
+        .migrate_browser_data_dir(target_dir)
+        .await
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub async fn browser_clear_data(state: State<'_, AppState>) -> Result<u64, String> {
+    state
+        .browser
+        .clear_browser_data()
+        .await
+        .map_err(|e| format!("{:#}", e))
+}
+
+#[tauri::command]
+pub fn open_path_in_explorer(path: String) -> Result<(), String> {
+    config::open_directory_in_os(&path).map_err(|e| format!("{:#}", e))
 }

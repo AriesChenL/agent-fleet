@@ -162,15 +162,27 @@ export interface ProxyCheckResult {
   checked_at: number;
 }
 
+export interface ShellProfile {
+  id: string;
+  label: string;
+  short: string;
+  program: string;
+  args: string[];
+  family: 'powershell' | 'cmd' | 'posix' | string;
+}
+
 export interface AppConfig {
   presets: AgentPreset[];
   fleets: FleetTemplate[];
   groups?: string[];
   default_cwd: string;
+  default_shell?: string | null;
   font_size: number;
   font_family: string;
   line_height?: number;
   proxy: ProxyConfig;
+  browser_data_dir?: string | null;
+  browser_use_proxy?: boolean;
 }
 
 export interface SavedUiLayout {
@@ -189,6 +201,7 @@ export interface BootstrapState {
   ipc_url: string;
   fleet_cli_path: string | null;
   available_clis: Record<string, boolean>;
+  available_shells?: ShellProfile[];
   platform: string;
 }
 
@@ -327,6 +340,35 @@ export interface BrowserRect {
   height: number;
 }
 
+export interface BrowserViewportSlot {
+  tab_id: string;
+  rect: BrowserRect;
+}
+
+export interface BrowserActivityEvent {
+  tab_id: string;
+  action: string;
+  detail: string;
+  timestamp: number;
+}
+
+export interface BrowserStorageInfo {
+  config_dir: string;
+  browser_data_dir: string;
+  default_browser_data_dir: string;
+  is_custom_browser_dir: boolean;
+  browser_data_bytes: number;
+  browser_open_tab_count: number;
+}
+
+export interface BrowserStorageMigrationResult {
+  old_dir: string;
+  new_dir: string;
+  files_copied: number;
+  bytes_copied: number;
+  tabs_reopened: number;
+}
+
 // ---------------------------------------------------------------------------
 // Agent Quota & Token Usage Telemetry
 // ---------------------------------------------------------------------------
@@ -419,3 +461,33 @@ export const AGENT_META: Record<
     tint: 'var(--hig-agent-custom-tint)',
   },
 };
+
+/** Returns a concise shell-specific badge (PS / CMD / BASH / PWSH / WSL / ZSH) for Shell sessions, or the agent family badge otherwise. */
+export function sessionBadgeShort(session: Pick<SessionInfo, 'kind' | 'command'>): string {
+  if (session.kind !== 'shell') {
+    return AGENT_META[session.kind].short;
+  }
+  const raw = (session.command || '').trim();
+  if (!raw) return 'SH';
+  const base = raw.split(/[\\/]/).pop()?.toLowerCase() ?? raw.toLowerCase();
+  const stem = base.replace(/\.(exe|cmd|bat)$/i, '');
+  switch (stem) {
+    case 'pwsh':
+      return 'PWSH';
+    case 'powershell':
+      return 'PS';
+    case 'cmd':
+      return 'CMD';
+    case 'bash':
+    case 'git-bash':
+      return 'BASH';
+    case 'wsl':
+      return 'WSL';
+    case 'zsh':
+      return 'ZSH';
+    case 'fish':
+      return 'FISH';
+    default:
+      return 'SH';
+  }
+}

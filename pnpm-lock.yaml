@@ -8,6 +8,42 @@ importers:
 
   .:
     dependencies:
+      '@fontsource-variable/cascadia-code':
+        specifier: ^6.0.2
+        version: 6.0.2
+      '@fontsource-variable/geist-mono':
+        specifier: ^6.0.2
+        version: 6.0.2
+      '@fontsource/fira-code':
+        specifier: ^6.0.2
+        version: 6.0.2
+      '@fontsource/ibm-plex-mono':
+        specifier: ^6.0.2
+        version: 6.0.2
+      '@fontsource/inconsolata':
+        specifier: ^6.0.3
+        version: 6.0.3
+      '@fontsource/jetbrains-mono':
+        specifier: ^6.0.3
+        version: 6.0.3
+      '@fontsource/maple-mono':
+        specifier: ^6.0.4
+        version: 6.0.4
+      '@fontsource/roboto-mono':
+        specifier: ^6.0.1
+        version: 6.0.1
+      '@fontsource/source-code-pro':
+        specifier: ^6.0.3
+        version: 6.0.3
+      '@fontsource/space-mono':
+        specifier: ^6.0.2
+        version: 6.0.2
+      '@fontsource/ubuntu-mono':
+        specifier: ^6.0.1
+        version: 6.0.1
+      '@fontsource/victor-mono':
+        specifier: ^6.0.2
+        version: 6.0.2
       '@tauri-apps/api':
         specifier: ^2.5.0
         version: 2.13.0
@@ -301,6 +337,42 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@fontsource-variable/cascadia-code@6.0.2':
+    resolution: {integrity: sha512-E3QLsM0uhf2cNxFLNeFqLSSsKHyUkOnO9e0X8deJ9GGLxUNsxXL9PG6Eb8CthX2fHMFJUe5QrfNdCG6f12TrrA==}
+
+  '@fontsource-variable/geist-mono@6.0.2':
+    resolution: {integrity: sha512-RP9ishAvx0A6oybL9Xw+r/BmeQH7uxGfstap9KNO9UkXc4Ces+yRRoO8vW+GgFl3juKSOE0rqUGarwi07ymJPw==}
+
+  '@fontsource/fira-code@6.0.2':
+    resolution: {integrity: sha512-mWdKL1dT57+KF90icfKLV54g1N8Gy38OsAwDzzWN0lO+VbmgyY4xG8bMQNPvX4/PAbRRwnpOsS8NAeFOV353FQ==}
+
+  '@fontsource/ibm-plex-mono@6.0.2':
+    resolution: {integrity: sha512-V/9XUpu/iwziyfqqoXkUIaj5ZtlEqXOazKImPg9WSL2vlx4GK1zUhSgnquJuv8S4f+FGAl9YdQCBsa16OR0sig==}
+
+  '@fontsource/inconsolata@6.0.3':
+    resolution: {integrity: sha512-ywIBlegDT18NdwsrvxDajdSaMPw9BFK1rEaI/hPVn52FHEMXfRNzV28jpAakutUvJrvieKiA8VKq0jwApHIHkA==}
+
+  '@fontsource/jetbrains-mono@6.0.3':
+    resolution: {integrity: sha512-pHVFLLIaLmmX4iK4V0SMKv5o8t7anVhbqiU/Fyhw91t8EfK5jzJDl+t4eGeOeRqzzMmA/iCE+TVFdj8cSqCWoA==}
+
+  '@fontsource/maple-mono@6.0.4':
+    resolution: {integrity: sha512-QRew+ngScRrbivMF3h5sXe3ltB8x5TK6q7wbjQki/3LZifLDxZT0sMOCfjunvrRcnUUQqZmFP9eFfP+My2OnNQ==}
+
+  '@fontsource/roboto-mono@6.0.1':
+    resolution: {integrity: sha512-l18dybjEyAeyqQWxbzVDiC6Don80ZxyZhTY3uS3bxXjuRKnMII9YLbyfRpkxMl5z+ErXh7l3seqCtZHn4It6cA==}
+
+  '@fontsource/source-code-pro@6.0.3':
+    resolution: {integrity: sha512-2alhqfNbmG0I27xx/i5n5ktO6cchqPl5dqdj2WE5g17jaS5e+DqelkAjjwUJ++vvn+ZSERnruG5Ak9NicFOyJg==}
+
+  '@fontsource/space-mono@6.0.2':
+    resolution: {integrity: sha512-63wmQIzU+ZUGCD3aqH4BzWTp+M14cUqiA79y1N6Hrylx7y6yXNXGeofo8ptSaouoaecvRHanasarbhnIznxcGg==}
+
+  '@fontsource/ubuntu-mono@6.0.1':
+    resolution: {integrity: sha512-kYVaJC51W6RIUKc5RYVgzHKD31iOqECjizHzpxFhvgwzM2+aFXjR0B6VDeaPE+9RSlCCPsaX7IRaBnajeI59dA==}
+
+  '@fontsource/victor-mono@6.0.2':
+    resolution: {integrity: sha512-FLjl7ctDe+nelv7zF7UcW2uEPaFcJiYOelck/7gLs2l3trl/TlI13xx0wqyPm/MO4AKAlp5XFzs9FfUkrtTDSQ==}
 
   '@jridgewell/gen-mapping@0.3.12':
     resolution: {integrity: sha512-OuLGC46TjB5BbN1dH8JULVVZY4WTdkF7tV9Ys6wLL1rubZnCMstOhNHueU5bLCrnRuDhKPDM4g6sw4Bel5Gzqg==}
@@ -1175,6 +1247,30 @@ snapshots:
 
   '@esbuild/win32-x64@0.25.0':
     optional: true
+
+  '@fontsource-variable/cascadia-code@6.0.2': {}
+
+  '@fontsource-variable/geist-mono@6.0.2': {}
+
+  '@fontsource/fira-code@6.0.2': {}
+
+  '@fontsource/ibm-plex-mono@6.0.2': {}
+
+  '@fontsource/inconsolata@6.0.3': {}
+
+  '@fontsource/jetbrains-mono@6.0.3': {}
+
+  '@fontsource/maple-mono@6.0.4': {}
+
+  '@fontsource/roboto-mono@6.0.1': {}
+
+  '@fontsource/source-code-pro@6.0.3': {}
+
+  '@fontsource/space-mono@6.0.2': {}
+
+  '@fontsource/ubuntu-mono@6.0.1': {}
+
+  '@fontsource/victor-mono@6.0.2': {}
 
   '@jridgewell/gen-mapping@0.3.12':
     dependencies:

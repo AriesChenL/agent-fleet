@@ -22,6 +22,7 @@
   --hig-canvas: #141416;
   --hig-surface: #1c1c1e;
   --hig-surface-elevated: #262629;
+  --hig-modal-bg: #1e1e22;
   --hig-terminal-bg: #121214;
 
   --hig-glass-bg: rgba(28, 28, 32, 0.68);
@@ -35,7 +36,7 @@
   --hig-hairline: rgba(255, 255, 255, 0.085);
   --hig-row-hover: rgba(255, 255, 255, 0.055);
   --hig-input-bg: rgba(255, 255, 255, 0.06);
-  --hig-scrim: rgba(0, 0, 0, 0.50);
+  --hig-scrim: rgba(0, 0, 0, 0.64);
   --hig-control-hover: rgba(255, 255, 255, 0.10);
   --hig-control-active: rgba(255, 255, 255, 0.16);
   --hig-menu-hover: rgba(255, 255, 255, 0.09);
@@ -60,12 +61,17 @@
   --hig-cyan: #64d2ff;
   --hig-indigo: #5e5ce6;
 
-  --hig-agent-claude: #ff9f0a;
-  --hig-agent-claude-tint: rgba(255, 159, 10, 0.15);
-  --hig-agent-codex: #30d158;
-  --hig-agent-codex-tint: rgba(48, 209, 88, 0.15);
-  --hig-agent-agy: #64d2ff;
-  --hig-agent-agy-tint: rgba(100, 210, 255, 0.16);
+  --hig-agent-claude: #e07b5a;
+  --hig-agent-claude-tint: rgba(224, 123, 90, 0.16);
+  --hig-brand-claude: #e07b5a;
+  --hig-agent-codex: #f2f2f7;
+  --hig-agent-codex-tint: rgba(255, 255, 255, 0.11);
+  --hig-brand-codex: #f5f5f7;
+  --hig-agent-agy: #4da3ff;
+  --hig-agent-agy-tint: rgba(49, 134, 255, 0.16);
+  --hig-brand-agy-start: #70b5ff;
+  --hig-brand-agy-mid: #3186ff;
+  --hig-brand-agy-end: #1a6ef5;
   --hig-agent-gemini: #7d7aff;
   --hig-agent-gemini-tint: rgba(94, 92, 230, 0.18);
   --hig-agent-shell: #98989d;
@@ -100,6 +106,7 @@
   --hig-canvas: #ececef;
   --hig-surface: #f7f7f9;
   --hig-surface-elevated: #ffffff;
+  --hig-modal-bg: #ffffff;
   --hig-terminal-bg: #ffffff;
 
   --hig-glass-bg: rgba(255, 255, 255, 0.72);
@@ -113,7 +120,7 @@
   --hig-hairline: rgba(0, 0, 0, 0.08);
   --hig-row-hover: rgba(0, 0, 0, 0.045);
   --hig-input-bg: rgba(0, 0, 0, 0.045);
-  --hig-scrim: rgba(15, 20, 30, 0.24);
+  --hig-scrim: rgba(15, 23, 42, 0.42);
   --hig-control-hover: rgba(0, 0, 0, 0.07);
   --hig-control-active: rgba(0, 0, 0, 0.12);
   --hig-menu-hover: rgba(0, 0, 0, 0.06);
@@ -138,12 +145,17 @@
   --hig-cyan: #0071a4;
   --hig-indigo: #4542c4;
 
-  --hig-agent-claude: #b85d00;
-  --hig-agent-claude-tint: rgba(255, 149, 0, 0.14);
-  --hig-agent-codex: #187933;
-  --hig-agent-codex-tint: rgba(40, 205, 65, 0.14);
-  --hig-agent-agy: #006f9e;
-  --hig-agent-agy-tint: rgba(50, 173, 230, 0.15);
+  --hig-agent-claude: #c96442;
+  --hig-agent-claude-tint: rgba(201, 100, 66, 0.13);
+  --hig-brand-claude: #c96442;
+  --hig-agent-codex: #18181b;
+  --hig-agent-codex-tint: rgba(15, 15, 18, 0.08);
+  --hig-brand-codex: #111114;
+  --hig-agent-agy: #1a73e8;
+  --hig-agent-agy-tint: rgba(49, 134, 255, 0.12);
+  --hig-brand-agy-start: #5394ff;
+  --hig-brand-agy-mid: #3186ff;
+  --hig-brand-agy-end: #1a65e0;
   --hig-agent-gemini: #4542c4;
   --hig-agent-gemini-tint: rgba(88, 86, 214, 0.13);
   --hig-agent-shell: #555559;
@@ -209,10 +221,11 @@
   box-shadow: var(--hig-shadow-panel);
 }
 
+/* Solid elevated modal & floating card surface (no transparent glass bleed-through) */
 .hig-sheet {
-  background: var(--hig-glass-strong);
-  backdrop-filter: blur(28px) saturate(160%);
-  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  background: var(--hig-modal-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   border: 1px solid var(--hig-glass-border);
   box-shadow: var(--hig-shadow-sheet);
 }
@@ -368,8 +381,8 @@ select:focus-visible,
 /* ===== Presence-Driven Motion Choreography ===== */
 .hig-scrim {
   background: var(--hig-scrim);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(14px) saturate(110%);
+  -webkit-backdrop-filter: blur(14px) saturate(110%);
   opacity: 0;
   transition: opacity 200ms var(--hig-ease-out);
 }
@@ -415,6 +428,20 @@ select:focus-visible,
   transform: translateY(0) scale(1);
 }
 
+.hig-popover-up {
+  box-shadow: var(--hig-shadow-popover);
+  transform-origin: bottom center;
+  opacity: 0;
+  transform: translateY(6px) scale(0.95);
+  transition: opacity 140ms var(--hig-ease-out),
+    transform 200ms var(--hig-spring-snappy);
+  will-change: transform, opacity;
+}
+.hig-popover-up[data-state="open"] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
 /* Collapsible Left Sidebar Shell (padded negative-margin box preserves rounded shadow with zero square clipping) */
 .hig-sidebar-shell {
   width: 0;
@@ -430,20 +457,54 @@ select:focus-visible,
     opacity 200ms var(--hig-ease-out);
 }
 .hig-sidebar-shell[data-state="open"] {
-  width: 296px;
-  margin: -10px 0 -10px -10px;
-  padding: 10px 10px 10px 10px;
+  margin: -10px -2px -10px -10px;
+  padding: 10px 2px 10px 10px;
   opacity: 1;
   pointer-events: auto;
 }
 .hig-sidebar-inner {
-  width: 276px;
   height: 100%;
   transform: translateX(-16px);
   transition: transform var(--hig-dur-drawer) var(--hig-spring-smooth);
 }
 .hig-sidebar-shell[data-state="open"] .hig-sidebar-inner {
   transform: translateX(0);
+}
+
+/* Best-Practice Three-Panel Split Divider (clean centered tactile grip pill only) */
+.hig-resizer-pill {
+  position: relative;
+  width: 3px;
+  height: 30px;
+  border-radius: 9999px;
+  background: var(--hig-label-tertiary);
+  opacity: 0;
+  transform: scaleY(0.75);
+  transition:
+    opacity 150ms var(--hig-ease-out),
+    transform 200ms var(--hig-spring-snappy),
+    height 180ms var(--hig-spring-snappy),
+    width 140ms var(--hig-ease-out),
+    background-color 140ms ease,
+    box-shadow 160ms ease;
+  pointer-events: none;
+}
+.hig-resizer[data-active="true"] .hig-resizer-pill,
+.hig-resizer:focus-visible .hig-resizer-pill {
+  opacity: 1;
+  height: 38px;
+  width: 4px;
+  background: var(--hig-blue);
+  transform: scaleY(1);
+  box-shadow: 0 0 0 3px var(--hig-blue-soft);
+}
+.hig-resizer[data-dragging="true"] .hig-resizer-pill {
+  opacity: 1;
+  height: 52px;
+  width: 4px;
+  background: var(--hig-blue);
+  transform: scaleY(1);
+  box-shadow: 0 0 0 4px var(--hig-blue-soft), 0 0 14px var(--hig-blue-border);
 }
 
 /* Right Inspector Drawer Shell */
@@ -477,6 +538,55 @@ select:focus-visible,
   transform: translateX(0);
 }
 
+/* Right Embedded Browser Drawer Shell (dynamic width, silky open & close glide) */
+.hig-browser-shell {
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    width 300ms var(--hig-spring-smooth),
+    margin-left 300ms var(--hig-spring-smooth),
+    opacity 220ms var(--hig-ease-out);
+  will-change: width, opacity;
+}
+.hig-browser-shell[data-state="open"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+.hig-browser-inner {
+  height: 100%;
+  transform: translateX(28px) scale(0.975);
+  transition: transform 300ms var(--hig-spring-smooth);
+  will-change: transform;
+}
+.hig-browser-shell[data-state="open"] .hig-browser-inner {
+  transform: translateX(0) scale(1);
+}
+
+/* Agent Terminal Pane Open & Close (tucks gently toward left Sidebar on hide) */
+@keyframes hig-pane-in {
+  from {
+    opacity: 0;
+    transform: scale(0.968) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+.hig-pane-enter {
+  animation: hig-pane-in 240ms var(--hig-spring-smooth) both;
+}
+.hig-pane-closing {
+  opacity: 0 !important;
+  transform: scale(0.935) translateX(-18px) translateY(6px) !important;
+  pointer-events: none !important;
+  transition:
+    opacity 210ms var(--hig-ease-exit),
+    transform 220ms cubic-bezier(0.32, 0, 0.2, 1) !important;
+  will-change: transform, opacity;
+}
+
 /* Smooth Grid-Row Disclosure */
 .hig-disclosure {
   display: grid;
@@ -491,6 +601,7 @@ select:focus-visible,
   opacity: 1;
 }
 .hig-disclosure > div {
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -512,6 +623,36 @@ select:focus-visible,
 }
 .hig-animate-tab {
   animation: hig-fade-slide 190ms var(--hig-ease-out) both;
+}
+@keyframes hig-section-down {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes hig-section-up {
+  from { opacity: 0; transform: translateY(-10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.hig-animate-section-down {
+  animation: hig-section-down 240ms var(--hig-spring-smooth) both;
+}
+.hig-animate-section-up {
+  animation: hig-section-up 240ms var(--hig-spring-smooth) both;
+}
+.hig-nav-glider {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  border-radius: 12px;
+  pointer-events: none;
+  background: var(--hig-blue-soft);
+  border: 1px solid var(--hig-blue-border);
+  box-shadow: 0 2px 10px rgba(10, 132, 255, 0.14);
+  transition:
+    transform 280ms var(--hig-spring-snappy),
+    height 260ms var(--hig-spring-smooth),
+    opacity 160ms var(--hig-ease-out);
+  will-change: transform, height;
 }
 .hig-animate-bubble {
   animation: hig-bubble-in 240ms var(--hig-spring-snappy) both;
@@ -577,7 +718,7 @@ select:focus-visible,
 }
 
 .sf-mono {
-  font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: "JetBrains Mono", "Geist Mono Variable", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Microsoft YaHei UI", monospace;
 }
 
 ::-webkit-scrollbar {
@@ -598,10 +739,12 @@ select:focus-visible,
 .xterm {
   height: 100%;
   padding: 8px 10px 6px 12px;
+  background-color: var(--hig-terminal-bg);
 }
 .xterm-viewport {
   overflow-y: auto !important;
   scrollbar-gutter: stable;
+  background-color: var(--hig-terminal-bg) !important;
 }
 
 .kbd {
@@ -611,7 +754,7 @@ select:focus-visible,
   padding: 1px 6px;
   font-size: 10.5px;
   line-height: 15px;
-  font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  font-family: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
   border-radius: 5px;
   background: var(--hig-glass-pill);
   border: 1px solid var(--hig-hairline);

@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bell,
   GitBranch,
   Globe,
   LayoutGrid,
@@ -10,6 +9,7 @@ import {
   Plus,
   Rocket,
   Search,
+  Settings,
   Sparkles,
   Terminal,
   Trash2,
@@ -17,11 +17,14 @@ import {
 import { usePresence } from '../hooks/usePresence';
 import {
   AGENT_META,
+  type AgentKind,
   type AgentPreset,
   type FleetTemplate,
   type LayoutMode,
   type SessionInfo,
+  type ShellProfile,
 } from '../types';
+import { AgentIcon } from './AgentIcon';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -30,17 +33,19 @@ interface CommandPaletteProps {
   activeSessionId: string | null;
   presets: AgentPreset[];
   fleets: FleetTemplate[];
+  availableShells: ShellProfile[];
   onClose: () => void;
   onSelectSession: (id: string) => void;
   onJumpAttention: () => void;
   onQuickLaunchPreset: (preset: AgentPreset, useProxy: boolean) => void;
-  onQuickNewShell: (useProxy: boolean) => void;
+  onQuickNewShell: (useProxy: boolean, shell?: ShellProfile) => void;
   onPromoteActiveToPreset: (preset: AgentPreset) => void;
   onLaunchFleet: (fleet: FleetTemplate) => void;
   onChangeLayout: (mode: LayoutMode) => void;
   onToggleSidebar: () => void;
   onToggleComms: () => void;
   onToggleSearch: () => void;
+  onOpenSettings: (section?: 'general' | 'terminal' | 'presets' | 'proxy') => void;
   onOpenProxySettings: () => void;
   onToggleTheme: () => void;
   onCloseExited: () => void;
@@ -52,6 +57,7 @@ interface PaletteItem {
   title: string;
   subtitle: string;
   badge?: string;
+  agentKind?: AgentKind;
   attention?: boolean;
   run: () => void;
 }
@@ -63,6 +69,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(({
   activeSessionId,
   presets,
   fleets,
+  availableShells,
   onClose,
   onSelectSession,
   onJumpAttention,
@@ -74,6 +81,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(({
   onToggleSidebar,
   onToggleComms,
   onToggleSearch,
+  onOpenSettings,
   onOpenProxySettings,
   onToggleTheme,
   onCloseExited,
@@ -98,23 +106,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(({
     if (!mounted) return [];
     const list: PaletteItem[] = [];
 
-    // Prioritize needs_attention sessions at top
+    // Float actively running sessions first
     const sortedSessions = [...sessions].sort((a, b) => {
-      const aAtt = a.status === 'needs_attention' || a.unread_count > 0 ? 1 : 0;
-      const bAtt = b.status === 'needs_attention' || b.unread_count > 0 ? 1 : 0;
-      return bAtt - aAtt;
+      const aRun = a.status === 'running' || a.status === 'starting' ? 1 : 0;
+      const bRun = b.status === 'running' || b.status === 'starting' ? 1 : 0;
+      return bRun - aRun;
     });
 
     for (const s of sortedSessions) {
-      const meta = AGENT_META[s.kind];
-      const isAtt = s.status === 'needs_attention' || s.unread_count > 0;
+      const isRun = s.status === 'running' || s.status === 'starting';
       list.push({
         id: `session:${s.id}`,
-        group: isAtt ? '待处理会话' : '活跃会话',
+        group: '会话列表',
         title: `@${s.name}`,
         subtitle: `${s.workspace} · ${s.git_branch ? `${s.git_branch} · ` : ''}${s.cwd}`,
-        badge: isAtt ? '待处理' : meta.short,
-        attention: isAtt,
+        badge: isRun ? '运行中' : '已停止',
+        agentKind: s.kind,
         run: () => onSelectSession(s.id),
       });
     }
@@ -129,6 +136,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(({
             title: `将 @${active.name} 转为 ${p.label}`,
             subtitle: `在当前终端目录直接启动 ${p.command}（保留当前环境与通信桥）`,
             badge: AGENT_META[p.kind].short,
+            agentKind: p.kind,
             run: () => onPromoteActiveToPreset(p),
           });
         }
@@ -139,20 +147,31 @@ export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(({
       {
         id: 'shell:direct',
         group: '快速新建',
-        title: '打开普通终端（直连）',
-        subtitle: '不带代理，内置 fleet CLI，随时可原地转为任意 Agent',
+        title: '打开默认终端（直连）',
+        subtitle: '使用你设置的默认 Shell，内置 fleet CLI，随时可原地转为任意 Agent',
         badge: isMac ? '⌘T' : '⌃⇧T',
         run: () => onQuickNewShell(false),
       },
       {
         id: 'shell:proxy',
         group: '快速新建',
-        title: '打开普通终端（携带代理）',
+        title: '打开默认终端（携带代理）',
         subtitle: '自动注入已配置的 HTTP / SOCKS5 代理环境变量',
         badge: isMac ? '⌘⇧T' : 'PROXY',
         run: () => onQuickNewShell(true),
       }
     );
+
+    for (const sh of availableShells) {
+      list.push({
+        id: `shell-profile:${sh.id}`,
+        group: '选择终端类型',
+        title: `打开 ${sh.label}`,
+        subtitle: sh.program,
+        badge: sh.short,
+        run: () => onQuickNewShell(false, sh),
+      });
+    }
 
     for (const f of fleets) {
       list.push({
@@ -173,19 +192,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(({
         title: `新建 ${p.label}（${willProxy ? '带代理' : '直连'}）`,
         subtitle: `${p.command} ${p.args.join(' ')}`.trim(),
         badge: AGENT_META[p.kind].short,
+        agentKind: p.kind,
         run: () => onQuickLaunchPreset(p, willProxy),
       });
     }
 
     list.push(
-      {
-        id: 'action:attention',
-        group: '快捷操作',
-        title: '跳到下一个待处理会话',
-        subtitle: '快速定位等待审批或有新消息的 Agent',
-        badge: isMac ? '⌘J' : '⌃⇧J',
-        run: () => onJumpAttention(),
-      },
       {
         id: 'action:search',
         group: '快捷操作',
@@ -209,6 +221,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(({
         subtitle: '查看消息记录或直接向任意会话派发指令',
         badge: isMac ? '⌘⇧M' : '⌃⇧M',
         run: () => onToggleComms(),
+      },
+      {
+        id: 'action:settings',
+        group: '快捷操作',
+        title: '打开统一设置中心',
+        subtitle: '管理默认启动目录、内置浏览器存储位置、默认终端、预设与代理',
+        badge: isMac ? '⌘,' : '⌃,',
+        run: () => onOpenSettings('general'),
       },
       {
         id: 'action:proxy',
@@ -285,6 +305,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(({
     activeSessionId,
     fleets,
     presets,
+    availableShells,
     query,
     isMac,
     onSelectSession,
@@ -397,13 +418,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = React.memo(({
                   }}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    {item.attention ? (
-                      <Bell
-                        className="w-3.5 h-3.5 shrink-0"
-                        style={{ color: active ? '#ffffff' : 'var(--hig-orange)' }}
-                      />
+                    {item.agentKind ? (
+                      <AgentIcon kind={item.agentKind} size={14} monochrome={active} />
                     ) : item.id.startsWith('promote:') ? (
                       <Sparkles
+                        className="w-3.5 h-3.5 shrink-0"
+                        style={{ color: active ? '#ffffff' : 'var(--hig-blue)' }}
+                      />
+                    ) : item.id === 'action:settings' ? (
+                      <Settings
                         className="w-3.5 h-3.5 shrink-0"
                         style={{ color: active ? '#ffffff' : 'var(--hig-blue)' }}
                       />

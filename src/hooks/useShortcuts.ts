@@ -10,6 +10,7 @@ interface ShortcutHandlers {
   onToggleSidebar: () => void;
   onToggleSearch: () => void;
   onNewSession: () => void;
+  onOpenSettings: () => void;
   onNewShell: (useProxy: boolean) => void;
   onCloseActive: () => void;
   onToggleSplit: () => void;
@@ -35,7 +36,10 @@ export function useShortcuts(handlers: ShortcutHandlers) {
       if (!mod) return;
 
       const key = e.key.toLowerCase();
-      if (key === 'k') {
+      if (key === ',') {
+        e.preventDefault();
+        h.onOpenSettings();
+      } else if (key === 'k') {
         e.preventDefault();
         h.onCommandPalette();
       } else if (key === 'j') {

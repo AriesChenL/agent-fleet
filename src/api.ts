@@ -8,6 +8,7 @@ import type {
   AppConfig,
   BootstrapState,
   BrowserActionResult,
+  BrowserActivityEvent,
   BrowserConsoleEntry,
   BrowserEngine,
   BrowserImportResult,
@@ -15,8 +16,11 @@ import type {
   BrowserRect,
   BrowserSnapshotResult,
   BrowserStateSummary,
+  BrowserStorageInfo,
+  BrowserStorageMigrationResult,
   BrowserStorageState,
   BrowserTab,
+  BrowserViewportSlot,
   DetectedProxy,
   PeekResponse,
   ProxyCheckResult,
@@ -70,12 +74,14 @@ export const fleetApi = {
   resumeSession: (
     sessionId: string,
     extraArgs?: string[],
-    useProxy?: boolean | null
+    useProxy?: boolean | null,
+    continueSession?: boolean | null
   ): Promise<SessionInfo> =>
     invoke('resume_session', {
       sessionId,
       extraArgs: extraArgs ?? null,
       useProxy: useProxy ?? null,
+      continueSession: continueSession ?? null,
     }),
 
   spawnSession: (req: SpawnSessionRequest): Promise<SessionInfo> =>
@@ -211,6 +217,13 @@ export const fleetApi = {
   onFocusSession: (cb: (sessionId: string) => void): Promise<UnlistenFn> =>
     listen<string>('fleet://focus-session', (e) => cb(e.payload)),
 
+  onOpenLauncher: (
+    cb: (tab: 'single' | 'fleet' | 'proxy' | 'presets') => void
+  ): Promise<UnlistenFn> =>
+    listen<'single' | 'fleet' | 'proxy' | 'presets'>('fleet://open-launcher', (e) =>
+      cb(e.payload)
+    ),
+
   // --- Embedded Hybrid Browser API ---
   browserGetState: (): Promise<BrowserStateSummary> => invoke('browser_get_state'),
 
@@ -219,6 +232,9 @@ export const fleetApi = {
 
   browserSyncBounds: (rect: BrowserRect, visible: boolean): Promise<void> =>
     invoke('browser_sync_bounds', { rect, visible }),
+
+  browserSyncSlots: (slots: BrowserViewportSlot[], visible: boolean): Promise<void> =>
+    invoke('browser_sync_slots', { slots, visible }),
 
   browserSetUseProxy: (useProxy: boolean): Promise<BrowserStateSummary> =>
     invoke('browser_set_use_proxy', { useProxy }),
@@ -337,6 +353,23 @@ export const fleetApi = {
   browserExportState: (tabId?: string | null): Promise<BrowserStorageState> =>
     invoke('browser_export_state', { tabId: tabId ?? null }),
 
+  browserGetStorageInfo: (): Promise<BrowserStorageInfo> =>
+    invoke('browser_get_storage_info'),
+
+  browserSetDataDir: (
+    targetDir: string | null
+  ): Promise<BrowserStorageMigrationResult> =>
+    invoke('browser_set_data_dir', { targetDir }),
+
+  browserClearData: (): Promise<number> =>
+    invoke('browser_clear_data'),
+
+  openPathInExplorer: (path: string): Promise<void> =>
+    invoke('open_path_in_explorer', { path }),
+
   onBrowserState: (cb: (state: BrowserStateSummary) => void): Promise<UnlistenFn> =>
     listen<BrowserStateSummary>('fleet://browser-state', (e) => cb(e.payload)),
+
+  onBrowserActivity: (cb: (ev: BrowserActivityEvent) => void): Promise<UnlistenFn> =>
+    listen<BrowserActivityEvent>('fleet://browser-activity', (e) => cb(e.payload)),
 };
