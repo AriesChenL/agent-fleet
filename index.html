@@ -11,6 +11,9 @@
         if (t === 'light' || t === 'dark') {
           document.documentElement.setAttribute('data-theme', t);
         }
+        if (location.hash === '#tray') {
+          document.documentElement.classList.add('tray-window');
+        }
       } catch (e) {}
     </script>
   </head>

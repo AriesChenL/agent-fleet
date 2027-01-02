@@ -5,6 +5,19 @@ All notable changes to **Agent Fleet** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2027-01-02
+
+### Added
+- **Custom Control-Center System Tray Flyout**: Replaced the legacy native OS tray popup menu with a frameless, transparent, theme-synced Apple HIG / Windows 11 flyout card (`TrayPopover`) lazily initialized on first tray right-click (Windows) or click (macOS), featuring:
+  - Live session counter, 1-click refresh, and quick Settings shortcut;
+  - 2-column Bento cards for real-time network Rx/Tx throughput and private working-set memory (`Rust 内核` / `WebView` / `Agent`);
+  - Interactive proxy egress & latency status bar;
+  - Official brand-icon Agent Usage rows (**Antigravity**, **Codex**, **Claude Code**) with color-coded quota progress bars;
+  - Smart multi-monitor / high-DPI positioning with auto-fit height and auto-dismiss on blur or `Esc`.
+
+### Fixed
+- Prevented stacking duplicate `─── 已恢复上次会话记录 ───` divider lines in terminal replay buffers across repeated app restarts.
+
 ## [0.3.1] - 2027-01-01
 
 ### Performance & Memory Optimization

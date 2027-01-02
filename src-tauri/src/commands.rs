@@ -85,7 +85,7 @@ pub fn save_ui_layout(state: State<'_, AppState>, ui_layout: SavedUiLayout) {
 
 #[tauri::command]
 pub fn set_window_theme(app: tauri::AppHandle, theme: String) {
-    use tauri::Manager;
+    use tauri::{Emitter, Manager};
     if let Some(win) = app.get_window("main") {
         let t = match theme.as_str() {
             "light" => Some(tauri::Theme::Light),
@@ -94,6 +94,27 @@ pub fn set_window_theme(app: tauri::AppHandle, theme: String) {
         };
         let _ = win.set_theme(t);
     }
+    let _ = app.emit("fleet://theme-changed", &theme);
+}
+
+#[tauri::command]
+pub fn tray_get_telemetry(app: tauri::AppHandle) -> crate::tray::TrayTelemetry {
+    crate::tray::current_telemetry(&app)
+}
+
+#[tauri::command]
+pub fn tray_refresh(app: tauri::AppHandle) {
+    crate::tray::request_tray_refresh(&app);
+}
+
+#[tauri::command]
+pub fn tray_action(app: tauri::AppHandle, action: String) {
+    crate::tray::run_tray_action(&app, &action);
+}
+
+#[tauri::command]
+pub fn tray_resize_popover(app: tauri::AppHandle, height: f64) {
+    crate::tray::resize_tray_popover(&app, height);
 }
 
 #[tauri::command]

@@ -34,6 +34,7 @@ import type {
   SessionInfo,
   SpawnSessionRequest,
   StorageCleanupResult,
+  TrayTelemetry,
 } from './types';
 
 export function isTauriRuntime(): boolean {
@@ -372,4 +373,21 @@ export const fleetApi = {
 
   onBrowserActivity: (cb: (ev: BrowserActivityEvent) => void): Promise<UnlistenFn> =>
     listen<BrowserActivityEvent>('fleet://browser-activity', (e) => cb(e.payload)),
+
+  trayGetTelemetry: (): Promise<TrayTelemetry> => invoke('tray_get_telemetry'),
+
+  trayRefresh: (): Promise<void> => invoke('tray_refresh'),
+
+  trayAction: (
+    action: 'toggle_window' | 'show_main' | 'open_settings' | 'open_proxy' | 'hide_popover' | 'quit'
+  ): Promise<void> => invoke('tray_action', { action }),
+
+  trayResizePopover: (height: number): Promise<void> =>
+    invoke('tray_resize_popover', { height }),
+
+  onTrayTelemetry: (cb: (data: TrayTelemetry) => void): Promise<UnlistenFn> =>
+    listen<TrayTelemetry>('fleet://tray-telemetry', (e) => cb(e.payload)),
+
+  onThemeChanged: (cb: (theme: string) => void): Promise<UnlistenFn> =>
+    listen<string>('fleet://theme-changed', (e) => cb(e.payload)),
 };

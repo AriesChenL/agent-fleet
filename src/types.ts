@@ -421,6 +421,25 @@ export interface AgentQuotaReport {
   collected_at: number;
 }
 
+export interface TrayTelemetry {
+  window_shown: boolean;
+  total_sessions: number;
+  running_sessions: number;
+  rx_bytes_per_sec: number;
+  tx_bytes_per_sec: number;
+  total_rss_bytes: number;
+  rust_rss_bytes: number;
+  webview_rss_bytes: number;
+  agents_rss_bytes: number;
+  proxy_configured: boolean;
+  proxy_alive: boolean;
+  proxy_addr: string | null;
+  proxy_country: string | null;
+  proxy_ip: string | null;
+  proxy_latency_ms: number;
+  quota: AgentQuotaReport | null;
+}
+
 /* Apple HIG Theme-Aware System Semantic Accents per CLI family */
 export const AGENT_META: Record<
   AgentKind,

@@ -307,6 +307,10 @@ pub fn run() {
             commands::browser_set_data_dir,
             commands::browser_clear_data,
             commands::open_path_in_explorer,
+            commands::tray_get_telemetry,
+            commands::tray_refresh,
+            commands::tray_action,
+            commands::tray_resize_popover,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Agent Fleet");
@@ -331,6 +335,18 @@ pub fn run() {
                     let _ = win.hide();
                     metrics::trim_process_working_set();
                 }
+            } else if !is_quitting && label == tray::TRAY_POPOVER_LABEL {
+                api.prevent_close();
+                tray::hide_tray_popover(app_handle);
+            }
+        }
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Focused(false),
+            ..
+        } => {
+            if label == tray::TRAY_POPOVER_LABEL {
+                tray::handle_popover_focus_loss(app_handle);
             }
         }
         #[cfg(target_os = "macos")]
@@ -956,10 +972,10 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings
 
         let cfg = Arc::new(RwLock::new(config::default_config()));
         let pty = PtyManager::new("mem-tok".into(), None, cfg, Arc::new(NoopEventSink));
-        let (total_rss, app_rss, _agents_rss, proc_count) =
+        let (total_rss, rust_rss, _webview_rss, _agents_rss, proc_count) =
             metrics::collect_quick_memory_summary(&pty);
         assert!(total_rss > 0, "Expected non-zero total RSS");
-        assert!(app_rss > 0, "Expected non-zero app RSS");
+        assert!(rust_rss > 0, "Expected non-zero Rust host RSS");
         assert!(proc_count >= 1, "Expected at least current process");
 
         let mut sampler = metrics::NetworkSpeedSampler::new();

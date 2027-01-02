@@ -375,9 +375,9 @@ pub fn cleanup_stale_temp_files(pty: &PtyManager) -> StorageCleanupResult {
     }
 }
 
-/// Fast in-memory RSS summary `(total_rss, app_rss, agents_rss, process_count)` without disk scanning,
-/// ideal for periodic system tray telemetry updates.
-pub fn collect_quick_memory_summary(pty: &PtyManager) -> (u64, u64, u64, u32) {
+/// Fast in-memory summary `(total_rss, rust_rss, webview_rss, agents_rss, process_count)`
+/// without disk scanning, ideal for periodic system tray telemetry updates.
+pub fn collect_quick_memory_summary(pty: &PtyManager) -> (u64, u64, u64, u64, u32) {
     let proc_table = snapshot_process_table();
     let app_pid = std::process::id();
 
@@ -439,6 +439,8 @@ pub fn collect_quick_memory_summary(pty: &PtyManager) -> (u64, u64, u64, u32) {
         .filter_map(|pid| proc_table.get(pid))
         .map(|e| e.rss_bytes)
         .sum();
+    let rust_rss: u64 = proc_table.get(&app_pid).map(|e| e.rss_bytes).unwrap_or(0);
+    let webview_rss: u64 = app_rss.saturating_sub(rust_rss);
     let agents_rss: u64 = claimed_agent_pids
         .iter()
         .filter_map(|pid| proc_table.get(pid))
@@ -446,7 +448,7 @@ pub fn collect_quick_memory_summary(pty: &PtyManager) -> (u64, u64, u64, u32) {
         .sum();
     let total_rss = app_rss.saturating_add(agents_rss);
     let count = (app_pids.len() + claimed_agent_pids.len()) as u32;
-    (total_rss, app_rss, agents_rss, count)
+    (total_rss, rust_rss, webview_rss, agents_rss, count)
 }
 
 // ---------------------------------------------------------------------------

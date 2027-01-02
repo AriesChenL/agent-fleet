@@ -197,6 +197,16 @@
     -webkit-font-smoothing: antialiased;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
+
+  html.tray-window,
+  html.tray-window body,
+  html.tray-window #root,
+  html:has(body[data-window="tray"]),
+  body[data-window="tray"],
+  body[data-window="tray"] #root {
+    background: transparent !important;
+    background-color: transparent !important;
+  }
 }
 
 /* Soft ambient tonal depth behind floating Liquid Glass materials */

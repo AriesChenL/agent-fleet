@@ -494,8 +494,12 @@ impl PtyManager {
             if !item.replay_b64.is_empty() {
                 if let Ok(raw) = BASE64.decode(&item.replay_b64) {
                     let start = raw.len().saturating_sub(MAX_REPLAY_BYTES);
-                    replay_buf.extend(&raw[start..]);
-                    if !replay_buf.is_empty() {
+                    let slice = &raw[start..];
+                    replay_buf.extend(slice.iter().copied());
+                    // Avoid stacking duplicate restore banners across repeated restarts
+                    let tail_start = slice.len().saturating_sub(divider.len() + 32);
+                    let tail_str = String::from_utf8_lossy(&slice[tail_start..]);
+                    if !replay_buf.is_empty() && !tail_str.contains("已恢复上次会话记录") {
                         replay_buf.extend(divider.iter().copied());
                     }
                 }
